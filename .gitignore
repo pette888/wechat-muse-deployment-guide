@@ -1,0 +1,12 @@
+# Publish only the reviewed documentation and helpers.
+*
+!/.gitignore
+!/README.md
+!/LICENSE
+!/docs/
+!/docs/architecture.md
+!/docs/troubleshooting.md
+!/scripts/
+!/scripts/transfer.py
+!/scripts/bridge_ctl.py
+!/scripts/status.py
