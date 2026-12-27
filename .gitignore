@@ -5,6 +5,8 @@
 !/LICENSE
 !/docs/
 !/docs/architecture.md
+!/docs/bridge-flow.svg
+!/docs/v14-flow.svg
 !/docs/troubleshooting.md
 !/scripts/
 !/scripts/transfer.py

@@ -1,0 +1,83 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="860" height="503" viewBox="0 0 860 503" role="img" aria-labelledby="title desc" lang="zh-CN">
+  <title id="title">V14 的消息分析和提醒流程</title>
+  <desc id="desc">Alpha 读取授权消息，千问在本地脱敏，Muse 分析会话判断重要性。本机核实来源和投递状态，即时提醒、每十分钟补交和晚九点日报共用收发专用会话，经 Linux 收发桥到微信 ClawBot。</desc>
+  <defs>
+    <marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto-start-reverse" markerUnits="userSpaceOnUse">
+      <path d="M0 0 8 4 0 8Z" fill="#50677c"/>
+    </marker>
+    <style>
+      text{font-family:"Segoe UI","Microsoft YaHei","PingFang SC","Noto Sans CJK SC",sans-serif;text-anchor:middle;fill:#193348}
+      .title{font-size:20px;font-weight:650}
+      .detail{font-size:15px;fill:#3b566b}
+      .label{font-size:14px;font-weight:600;fill:#425c73}
+      .step{font-size:16px;font-weight:bold;fill:#304d66;text-anchor:start}
+      .line{fill:none;stroke:#50677c;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;marker-end:url(#arrow)}
+      .both{marker-start:url(#arrow)}
+      .pc{fill:#e3f5f0;stroke:#7ebdaf}
+      .cloud{fill:#efebfc;stroke:#b3a2df}
+      .bridge{fill:#e7f1fd;stroke:#91b5dc}
+      .plain{fill:#fff;stroke:#b7c9d7}
+      .frame{fill:#f6f9fc;stroke:#d9e3eb}
+    </style>
+  </defs>
+  <rect class="frame" x="1" y="1" width="858" height="501" rx="16"/>
+  <text x="27" y="34" class="step">01　读取与判断</text>
+  <circle cx="630" cy="28" r="5" fill="#408e7d"/>
+  <text x="662" y="33" class="label">本机</text>
+  <circle cx="723" cy="28" r="5" fill="#8062bd"/>
+  <text x="783" y="33" class="label">Muse 云端</text>
+  <g transform="translate(26 54)">
+    <rect class="pc" width="216" height="82" rx="12"/>
+    <text class="title" x="108" y="38">Alpha</text>
+    <text class="detail" x="108" y="62">授权消息与历史补查</text>
+  </g>
+  <g transform="translate(322 54)">
+    <rect class="pc" width="216" height="82" rx="12"/>
+    <text class="title" x="108" y="38">千问 0.8B</text>
+    <text class="detail" x="108" y="62">本机脱敏与原文核验</text>
+  </g>
+  <g transform="translate(618 54)">
+    <rect class="cloud" width="216" height="82" rx="12"/>
+    <text class="title" x="108" y="38">Muse 分析会话</text>
+    <text class="detail" x="108" y="62">结合上下文判断重要性</text>
+  </g>
+  <path class="line" d="M250 96H314"/>
+  <path class="line" d="M546 96H610"/>
+  <text x="282" y="83" class="label">消息</text>
+  <text x="578" y="83" class="label">脱敏后</text>
+  <path class="line" d="M726 136V184Q726 196 714 196H619"/>
+  <text x="784" y="174" class="label">判断结果</text>
+  <text x="27" y="201" class="step">02　核验与投递</text>
+  <rect x="249" y="168" width="362" height="56" rx="13" class="pc"/>
+  <text x="430" y="202" style="font-size:17px;font-weight:600">本机核对来源、撤回情况和投递记录</text>
+  <path class="line" d="M430 224V267"/>
+  <path class="line" d="M430 245H155Q143 245 143 257V267"/>
+  <path class="line" d="M430 245H705Q717 245 717 257V267"/>
+  <g transform="translate(26 275)">
+    <rect class="plain" width="234" height="80" rx="12"/>
+    <text class="title" x="117" y="37">即时提醒</text>
+    <text class="detail" x="117" y="61">重要且通过核验</text>
+  </g>
+  <g transform="translate(313 275)">
+    <rect class="plain" width="234" height="80" rx="12"/>
+    <text class="title" x="117" y="37">每 10 分钟补交</text>
+    <text class="detail" x="117" y="61">只补交确定未提交的事项</text>
+  </g>
+  <g transform="translate(600 275)">
+    <rect class="plain" width="234" height="80" rx="12"/>
+    <text class="title" x="117" y="37">每晚 21 点日报</text>
+    <text class="detail" x="117" y="61">含已提醒的有效事项</text>
+  </g>
+  <path d="M143 355V368Q143 380 155 380H705Q717 380 717 368V355" fill="none" stroke="#50677c" stroke-width="1.8"/>
+  <path class="line" d="M430 355V403"/>
+  <circle cx="430" cy="380" r="3.75" fill="#50677c"/>
+  <rect x="26" y="411" width="808" height="68" rx="12" fill="#18374c"/>
+  <g style="font-size:19px;font-weight:600">
+    <text x="151" y="452" style="fill:white">Muse 收发会话</text>
+    <text x="430" y="452" style="fill:white">Linux 收发桥</text>
+    <text x="709" y="452" style="fill:white">微信 ClawBot</text>
+  </g>
+  <g stroke="#9fd9d0" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M265 445h47m-8-7 8 7-8 7M548 445h47m-8-7 8 7-8 7"/>
+  </g>
+</svg>

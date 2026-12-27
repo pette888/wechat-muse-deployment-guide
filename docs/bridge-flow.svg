@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="860" height="204" viewBox="0 0 860 204" role="img" aria-labelledby="title desc" lang="zh-CN">
+  <title id="title">微信和 Muse 如何收发消息</title>
+  <desc id="desc">微信 ClawBot 通过 iLink 与 Linux 收发桥双向通信。收发桥通过 Gadget SDK 连接 Muse 专用会话。提醒和日报任务将正文送到同一会话。</desc>
+  <defs>
+    <marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto-start-reverse" markerUnits="userSpaceOnUse">
+      <path d="M0 0 8 4 0 8Z" fill="#50677c"/>
+    </marker>
+    <style>
+      text{font-family:"Segoe UI","Microsoft YaHei","PingFang SC","Noto Sans CJK SC",sans-serif;text-anchor:middle;fill:#193348}
+      .title{font-size:20px;font-weight:650}
+      .detail{font-size:15px;fill:#3b566b}
+      .label{font-size:14px;font-weight:600;fill:#425c73}
+      .step{font-size:16px;font-weight:bold;fill:#304d66;text-anchor:start}
+      .line{fill:none;stroke:#50677c;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;marker-end:url(#arrow)}
+      .both{marker-start:url(#arrow)}
+      .pc{fill:#e3f5f0;stroke:#7ebdaf}
+      .cloud{fill:#efebfc;stroke:#b3a2df}
+      .bridge{fill:#e7f1fd;stroke:#91b5dc}
+      .plain{fill:#fff;stroke:#b7c9d7}
+      .frame{fill:#f6f9fc;stroke:#d9e3eb}
+    </style>
+  </defs>
+  <rect class="frame" x="1" y="1" width="858" height="202" rx="16"/>
+  <g transform="translate(24 23)">
+    <rect class="pc" width="205" height="85" rx="12"/>
+    <text class="title" x="102.5" y="39.5">微信 ClawBot</text>
+    <text class="detail" x="102.5" y="63.5">提问和接收消息</text>
+  </g>
+  <g transform="translate(322 23)">
+    <rect class="bridge" width="196" height="85" rx="12"/>
+    <text class="title" x="98" y="39.5">Linux 收发桥</text>
+    <text class="detail" x="98" y="63.5">常驻连接，转发消息</text>
+  </g>
+  <g transform="translate(631 23)">
+    <rect class="cloud" width="205" height="85" rx="12"/>
+    <text class="title" x="102.5" y="39.5">Muse 收发会话</text>
+    <text class="detail" x="102.5" y="63.5">回复提问，接收通知</text>
+  </g>
+  <text x="275" y="54" class="label">iLink</text>
+  <text x="574" y="54" class="label">Gadget SDK</text>
+  <path d="M239 69H312" class="line both"/>
+  <path d="M528 69H621" class="line both"/>
+  <rect x="24" y="134" width="494" height="50" class="plain" rx="10"/>
+  <g fill="none" stroke="#44617c" stroke-width="1.8" stroke-linecap="round">
+    <rect x="46" y="149" width="20" height="19" rx="3"/>
+    <path d="M51 146v6m10-6v6m-15 3h20m-14 6 3 3 6-6"/>
+  </g>
+  <text x="188" y="165" class="step" style="text-anchor:middle">已有提醒和日报任务</text>
+  <text x="378" y="165" class="detail">按原定时间生成正文</text>
+  <path class="line" d="M528 159H722Q733 159 733 148V116"/>
+  <text x="627" y="149" class="label">投递到同一会话</text>
+</svg>
