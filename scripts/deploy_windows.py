@@ -227,7 +227,7 @@ class Deployment:
                 require(exc.step == "health" and local.get("binding") and self.desktop.interactive,
                         "existing", "已发现运行中的组件。请核对原安装，不重装、不重新配对。", 3)
             else:
-                self.progress("model", "准备千问隐私模型并用虚构文本验证实际 NPU 推理。首次下载可能需要几分钟。")
+                self.progress("model", "准备本地千问和 Guard，用虚构文本验证推理。首次下载可能需要几分钟。")
                 metrics = {}
                 npu.prepare(lay.model, True, metrics)
                 require(metrics.get("inference") is True, "model", "未核实 NPU 推理，分析尚未启动。")

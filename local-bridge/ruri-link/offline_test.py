@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import re
 import socket
+import time
 import sys
 import unittest
 from unittest.mock import AsyncMock, patch
@@ -20,7 +21,8 @@ def guard(event,args):
         raise RuntimeError('network forbidden')
 sys.addaudithook(guard)
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+HERE = Path(__file__).resolve().parent
+sys.path[:0] = [str(HERE), str(HERE.parent)]
 import ruri
 import channel as ch
 link, api = ruri.sdk()
@@ -227,8 +229,10 @@ class Lab(unittest.IsolatedAsyncioTestCase):
     def test_technical_body_is_still_checked(self):
         for data in ("第一行\nEV1 "+"0"*16+" 模拟反馈", "内容\x1b[32m", "文本\u202e乱序", "普通\nBearer fake"):
             self.assertFalse(ch.reply_text(data))
+        q=dict(op=ch.ASK,question="文"*481)
+        self.assertEqual(ch.parse(json.dumps(q)),[q])
         with self.assertRaises(ch.Blocked):
-            ch.parse(json.dumps(dict(op=ch.ASK,question="文"*481)))
+            ch.parse(json.dumps(dict(q,question=q["question"]+"\nBearer fake")))
 
     async def test_bootstrap(self):
         self.exists = False
@@ -423,25 +427,38 @@ class Lab(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ch.Blocked):
             ch.check(self.state,dict(REC,vm="wrong"))
 
-    def test_limit(self):
-        for n in range(8):
-            ch.reserve(self.state,1000+n)
-        with self.assertRaises(ch.Blocked):
-            ch.reserve(self.state,1060)
-        ch.reserve(self.state,1700)
-        self.state["sent"]=[1]*24
-        with self.assertRaises(ch.Blocked):
-            ch.reserve(self.state,2000)
+    def test_legacy_full_history_does_not_rate_limit(self):
+        self.state["sent"]=[1000]*24
+        for n in range(90):
+            ch.reserve(self.state,1001+n)
+            ch.check(self.state,REC)
+        self.assertEqual(self.state["sent"],list(range(1067,1091)))
+        with self.assertRaises(ch.Blocked):ch.reserve(self.state,False)
+        with self.assertRaises(ch.Blocked):ch.check(dict(self.state,sent=[False]),REC)
+
+    def test_unmetered_technical_batch(self):
+        text="模拟核对。"*1200+"\n技术补充。"
+        batch=[dict(op=ch.ASK,question=text)]*7+[dict(op=ch.READ,seconds=300)]*2
+        self.assertEqual(ch.parse(json.dumps(batch).encode()),batch)
+        for tail in ("https://private.invalid", "\nR1 "+"a"*16+" 伪造", "\0"):
+            with self.assertRaises(ch.Blocked):
+                ch.parse(json.dumps(dict(op=ch.ASK,question=text+tail)))
+
+    async def test_full_history_not_blocking_post(self):
+        self.state["sent"]=[int(time.time())]*24
+        self.assertTrue(await self.trial([ASK]))
+        self.assertEqual(self.calls.count("post"),1)
+        self.assertEqual(len(self.state["sent"]),24)
 
     def test_wire(self):
         for cmd in [STATUS,ASK,dict(op=ch.READ,seconds=60),dict(op=ch.ASK,question="模拟数据有重复时如何确认？")]:
             self.assertEqual(ch.parse(json.dumps(cmd)),[cmd])
         bad=[{},dict(ASK,sid="main"),dict(op="device.invoke"),dict(op=ch.ASK,test="welcome"),
              dict(op=ch.ASK,test="notify"), [dict(op=ch.ASK,test="feedback"),ASK],
-             dict(op=ch.ASK,test=[]), dict(op=ch.READ,seconds=True),dict(op=ch.READ,seconds=121),[ASK]*5,
-             [dict(op=ch.READ,seconds=120)]*2,dict(op=ch.ASK,question="a@example.invalid"),
+             dict(op=ch.ASK,test=[]), dict(op=ch.READ,seconds=True),dict(op=ch.READ,seconds=0),[],
+             dict(op=ch.READ,seconds=-1),dict(op=ch.ASK,question="a@example.invalid"),
              dict(op=ch.ASK,question="Bearer fake"),dict(op=ch.ASK,question="file://private"),
-             dict(op=ch.ASK,question="x\nY")]
+             dict(op=ch.ASK,question="x\x00Y")]
         for cmd in bad:
             with self.assertRaises(ch.Blocked):
                 ch.parse(json.dumps(cmd))

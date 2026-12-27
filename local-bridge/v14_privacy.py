@@ -7,6 +7,7 @@ import unicodedata
 from xml.etree import ElementTree
 
 from v14_npu import LocalWorker, Unavailable
+import v14_guard_rules as guard_rules
 
 TAG = re.compile(r"\[(private_(?:person|phone|address|date|email|url)|account_number|secret)_[1-9]\d{0,3}\]")
 DATE = r"(?:\d{4}\s*[-./年]\s*)?\d{1,2}\s*[-./月]\s*\d{1,2}\s*(?:日|号)?"
@@ -41,7 +42,7 @@ ACCOUNT_LABEL = r"学号|工号|员工编号|证件号|身份证(?:号码?)?|护
 SEP = r"\s*(?:(?:[:=是为]|改成|改为|换成|变更为|分两段[，,]?|分别|如下|填|is\b)\s*){0,5}"
 CODE_GROUP = DIGIT+r"(?:[ \t-]*"+DIGIT+r")+"
 SPOKEN_CODE = re.compile(r"(?:"+CODE+r")"+SEP+r",?\s*("+CODE_GROUP+r"(?:\s*[,、]\s*"+CODE_GROUP+r")*)",re.I)
-WARNING = re.compile(r"(?:请勿|切勿|不要|禁止)转发(?:短信)?验证码"
+WARNING = re.compile(r"(?:请勿|请不要|切勿|不要|禁止)转发(?:短信)?验证码"
                      r"(?:,(?:组会|会议|上课|答辩)(?:改为|改到|改在|在)"+DIGIT+r"{3,5}(?:教室|会议室))?")
 VALUE = r"(?:(?:\d[ \t-]*){3,}\d(?![A-Za-z0-9_!$%+#.=-])|(?![,;:])[!-~]{2,})"
 LABELED = re.compile(r"(?P<label>"+CODE+r"|"+ACCOUNT_LABEL+r")"+SEP+r"(?P<value>"+VALUE+r")",re.I)
@@ -372,13 +373,34 @@ def _evidence(text):
     return text.replace("<","＜").replace(">","＞").strip()
 
 
-class Privacy:
-    def __init__(self, worker=None):
-        self.worker=worker if worker is not None else LocalWorker()
+def _lost_separator(text,answer):
+    """A missing separator warrants a second inference, never acceptance of the edit."""
+    if ("\n" not in text or len(text)>256 or len(text)!=len(answer)+1
+            or not re.search(r"[\u3400-\u9fff]",text)
+            or not all(c=="\n" or "\u3400"<=c<="\u9fff" or unicodedata.category(c)=="Po" for c in text)):
+        return False
+    i = next((j for j,c in enumerate(answer) if text[j]!=c),len(answer))
+    return (text[i]=="\n" or unicodedata.category(text[i])=="Po") and text[i+1:]==answer[i:]
 
-    def _quoted(self,text,prefix,suffix):
+
+class Privacy:
+    def __init__(self, worker=None, *, enhanced=None):
+        self.worker=worker if worker is not None else LocalWorker()
+        use_guard = worker is None if enhanced is None else enhanced
+        self.verified = guard_rules.Verified() if use_guard else None
+
+    def guard_stats(self):
+        v = self.verified
+        if v is None:
+            return {}
+        proc = self.worker.proc
+        online = bool(v.ready and proc and proc is v.proc and proc.poll() is None)
+        return dict(guard_online=online, guard_npu_ready=online and v.accelerated,
+                    guard_cpu=v.cpu, guard_npu=v.npu, guard_errors=v.errors, guard_hits=v.hits)
+
+    def _quoted(self,text,prefix,suffix,ask=None):
         wrapped=prefix+text+suffix
-        frames=self.worker(wrapped)
+        frames=(self.worker if ask is None else ask)(wrapped)
         if len(frames)!=1 or type(frames[0][0]) is not int or frames[0][0]!=len(wrapped):
             raise Unavailable("chunks")
         reply=frames[0][1]
@@ -386,14 +408,14 @@ class Privacy:
             raise Unavailable("unverified")
         return reply[len(prefix):-len(suffix)]
 
-    def _frames(self,text):
+    def _frames(self,text,ask):
         # Use ordinary Chinese formatting for the two Alpha display envelopes.
         # The adapter may only change presentation, never offsets in the source.
         file=re.fullmatch(r"(\[文件\][ \t]*)([^\n]{1,255})",text)
         if file:
             prefix,caption="文件名为",file[2]
             query=prefix+caption+"。"
-            frames=self.worker(query)
+            frames=ask(query)
             if len(frames)!=1 or frames[0][0]!=len(query):
                 raise Unavailable("chunks")
             answer=frames[0][1]
@@ -407,13 +429,13 @@ class Privacy:
         query=text.replace(":","：") if text.startswith("[链接]") and "\n" in text else text
         pos=0
         try:
-            frames=self.worker(query)
+            frames=ask(query)
         except Unavailable as exc:
             # A bare code can trigger a never-ending list of tags. The only
             # recoverable result here hides the entire input, including its ends.
             if str(exc)!="unfinished" or not re.fullmatch(r"[A-Za-z]{1,64}",query):
                 raise
-            mask=self._quoted(query,"对方说：“","”。")
+            mask=self._quoted(query,"对方说：“","”。",ask)
             if not TAG.fullmatch(mask):
                 raise Unavailable("unverified")
             yield len(query),query,mask
@@ -423,7 +445,9 @@ class Privacy:
                 raise Unavailable("chunks")
             # Never discard a tag or accept a rewrite. If both untagged
             # responses repeat the same edit, try direct speech once.
-            if (pos==0 and n==len(query) and type(answer) is str and answer!=query
+            if (pos==0 and n==len(query) and type(answer) is str and _lost_separator(query,answer)):
+                answer=self._quoted(query,"内容为「","」。")
+            elif (pos==0 and n==len(query) and type(answer) is str and answer!=query
                     and re.fullmatch(r"[\u3400-\u9fff]{1,64}",query)
                     and re.fullmatch(r"[\u3400-\u9fff]{1,64}",answer)
                     and not re.search(r"脱敏|保密|隐藏|遮盖|隐私|屏蔽|已隐",answer)):
@@ -433,6 +457,15 @@ class Privacy:
             pos+=n
 
     def __call__(self, text):
+        try:
+            return self._process(text)
+        except Unavailable:
+            if self.verified is not None:
+                # A rejected input invalidates reuse, not the last known device.
+                self.verified.entries.clear()
+            raise
+
+    def _process(self, text):
         if type(text) is not str:
             raise Unavailable("input")
         text="".join(c for c in text if c in "\r\n\t" or unicodedata.category(c) not in ("Cf","Cc","Cs"))
@@ -444,7 +477,14 @@ class Privacy:
             return NON_TEXT
         # Do not let a message insert a tokenizer's synthetic role or end marker.
         text=text.replace("<|","＜|").replace("|>","|＞")
+        verified=self.verified
+        if verified is not None:
+            cached=verified.recall(text,self.worker.proc)
+            if cached is not None:
+                return self._finish(text,cached)
         spans=list(_fixed(text))
+        if verified is not None:
+            spans.extend(guard_rules.door_codes(text))
         # Mixed spoken and written codes are often "corrected" by the model.
         # Neutralise only confirmed numeric secrets, preserving all offsets.
         query=list(text)
@@ -452,8 +492,17 @@ class Privacy:
             if (kind=="secret" and any(c in SPOKEN for c in text[a:b])
                     and all(c in SPOKEN or c.isdecimal() or c in " \t,，、-－" for c in text[a:b])):
                 query[a:b]="*"*(b-a)
+        query="".join(query)
+        info=None
+        def ask(prompt):
+            nonlocal info
+            if verified is None:
+                return self.worker(prompt)
+            frames,info=self.worker(prompt,guard=query)
+            return frames
         cursor=0
-        for n,source,answer in self._frames("".join(query)):
+        primary=[]
+        for n,source,answer in self._frames(query,ask):
             start=cursor+len(source)-len(source.lstrip())
             for left,right,kind in _checked_spans(source.strip(),answer):
                 a,b=start+left,start+right
@@ -463,14 +512,46 @@ class Privacy:
                     continue
                 if kind=="account_number" and _ordinary_number(text,a,b):
                     continue
-                spans.append((a,b,kind))
+                primary.append((a,b,kind))
             cursor+=n
         if cursor!=len(text):
             raise Unavailable("truncated")
+        if verified is None:
+            return self._finish(text,spans+primary)
+        detections=verified.checked(info,len(text))
+        spans.extend(guard_rules.deterministic(text,_ordinary_number))
+        if detections is None:
+            # The original verified path plus fixed checks. No reuse or new exceptions.
+            return self._finish(text,spans+primary)
+        for a,b,kind in guard_rules.predictions(text,detections):
+            if kind=="private_date" and _ordinary_date(text,a,b):
+                continue
+            if kind in ("private_phone","private_date") and _ordinary_time(text,a,b):
+                continue
+            if kind=="account_number" and _ordinary_number(text,a,b):
+                continue
+            primary.append((a,b,kind))
+        # Resolve explicit classroom/date labels only. Never suppress fixed masks,
+        # credentials, a person's address or a value already protected elsewhere.
+        for a,b,kind in primary:
+            if guard_rules.public_field(text,a,b,kind):
+                value=unicodedata.normalize("NFKC",text[a:b]).strip()
+                if not any(value in unicodedata.normalize("NFKC",text[x:y])
+                           for x,y,k in spans+primary if (x,y)!=(a,b)):
+                    continue
+            spans.append((a,b,kind))
+        result=self._finish(text,spans)
+        verified.store(text,self.worker.proc,spans)
+        return result
+
+    @staticmethod
+    def _finish(text,spans):
         result=_evidence(_render(text,spans))
         if len(result)>4096:
             result=result[:2000]+OMITTED+result[-2000:]
         return result
 
     def close(self):
+        if self.verified is not None:
+            self.verified.reset()
         self.worker.close()

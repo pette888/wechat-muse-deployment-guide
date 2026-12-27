@@ -101,6 +101,34 @@ class LinkTests(unittest.IsolatedAsyncioTestCase):
     async def test_muse_late_unpair_leaves_replacement_alone(self):
         await self.exercise_muse("late_unpair")
 
+    async def test_paired_mail_round_trip(self):
+        import asyncio
+        from unittest.mock import patch
+        from test_v14_mailbox import fixture,POST
+        f,tools,box,disk,route=fixture(self)
+        f.rec.update(saved=NOW)
+        async def run(link,stop):
+            advertised=link._device.register_params()['commands_v2']
+            self.assertEqual(set(advertised),{'alpha.review','alpha.status','alpha.codex'})
+            self.register(link)
+            while not tools.online.is_set():await asyncio.sleep(.001)
+            async def call(i,p):
+                await link._invoke(dict(method='link.invoke',command='alpha.codex',id=str(i),params=p))
+                return sent.await_args.args[0]
+            self.assertFalse((await call(1,dict(POST,command='noop')))['ok'])
+            ack=(await call(2,POST))['payload']
+            token,row=box.claim()
+            self.assertEqual(ack['receipt'],token)
+            box.finish(token,row['lease'],'只保留上下文。','codex')
+            answer=await call(3,dict(action='read',receipt=token))
+            self.assertEqual(answer['payload'],dict(state='answered',reply='只保留上下文。',via='codex'))
+            f.c.feed.stop.set()
+        with patch.object(self.link.LinkSession,'run',run), \
+             patch.object(self.link.LinkSession,'_post_chat',new_callable=AsyncMock) as post, \
+             patch.object(self.link.LinkSession,'send',new_callable=AsyncMock) as sent:
+            await asyncio.wait_for(rt.connected(self.link,f.rec,'fake',tools,Memory(f.rec),False,period=.005),3)
+            post.assert_not_called()
+
     async def test_owner_reminder_via_guarded_sdk(self):
         await self.exercise_personal("accepted")
 

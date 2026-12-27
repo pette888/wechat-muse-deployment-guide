@@ -104,22 +104,28 @@ class LocalWorker:
                     except OSError:
                         pass
 
-    def __call__(self, text):
+    def __call__(self, text, *, guard=None):
         if type(text) is not str or not 0<len(text)<=4096:
             raise Unavailable("input")
-        packet=json.dumps(text,ensure_ascii=False).encode("utf-8")+b"\n"
+        if guard is not None and (type(guard) is not str or not 0<len(guard)<=4096):
+            raise Unavailable("guard input")
+        packet=json.dumps(text if guard is None else [text,guard],ensure_ascii=False).encode("utf-8")+b"\n"
+        if len(packet)>=FRAME:
+            raise Unavailable("input frame")
         with self.serial:
             try:
                 proc=self._start()
                 reply=queue.Queue(maxsize=1)
                 io=threading.Thread(target=self._exchange,args=(proc,packet,reply),daemon=True)
                 io.start()
-                result=reply.get(timeout=max(180 if not self.device else 90,len(text)//10))
+                result=reply.get(timeout=max(600 if not self.device else 90,len(text)//10))
                 if (type(result) is not dict or result.get("device")!="NPU.0"
                         or type(result.get("chunks")) is not list or self.closed):
                     raise Unavailable("protocol")
                 self.device=result["device"]
                 chunks=result["chunks"]
+                if guard is not None and "guard" not in result:
+                    raise Unavailable("guard protocol")
             except (OSError,ValueError,queue.Empty,RuntimeError,subprocess.SubprocessError):
                 self._stop(False)
                 raise Unavailable("model") from None
@@ -127,7 +133,7 @@ class LocalWorker:
                 if result.get("failure") in ("empty","unfinished","nonfinite","prefix","no boundary"):
                     raise Unavailable(result["failure"])
                 raise Unavailable("unverified")
-            return chunks
+            return chunks if guard is None else (chunks,result["guard"])
 
     def close(self):
         self._stop(True)
@@ -149,11 +155,49 @@ def split_point(text):
     raise Unavailable("no boundary")
 
 
+def offline_probe(runtime, core, cache):
+    """ONW 3.21.1 cold compilation inside our disposable, network-free worker."""
+    def compile_segment(d, name, cfg, npuw, T, export=None, ring=None):
+        import io
+        import tempfile
+        folder=ROOT/MODEL
+        if (Path(d)!=folder or npuw or T!=1024 or
+                not re.fullmatch(r"seg0[0-3]_S[14]\.xml",name) or not export):
+            raise Unavailable("compile request")
+        target=Path(export)
+        parent=Path(cache)/"onw_blobs"
+        if (target.parent!=parent or parent.resolve()!=parent or
+                not re.fullmatch(re.escape(Path(name).stem)+r"-[0-9a-f]{16}\.blob",target.name)):
+            raise Unavailable("compile cache")
+        raw=(folder/"engine.json").read_bytes()
+        if hashlib.sha256(raw).hexdigest()!="d4b13e979b6a6e5209d278a578c4e6e2c20a6e4da7a57a4443aac6624f0913d9":
+            raise Unavailable("compile revision")
+        from onw import paged
+        meta=json.loads(raw)
+        segment=meta["segments"][name]
+        bins={}
+        graph=runtime.read_segment(core,d,name,segment,False,bins,T,meta["T"])
+        paged.host_rope(graph)
+        if ring:
+            graph.reshape(runtime.ring_shapes(graph,int(ring),segment["S"]))
+        compiled=core.compile_model(graph,"NPU",cfg)
+        out=io.BytesIO()
+        compiled.export_model(out)
+        if not out.getbuffer().nbytes:
+            raise Unavailable("empty compile")
+        parent.mkdir(parents=True,exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=parent,suffix=".tmp",delete=False) as tmp:
+            tmp.write(out.getbuffer())
+        os.replace(tmp.name,target)
+        return True
+    return compile_segment
+
+
 def load_model():
     # Both the runtime sources and the encoder are pinned local dependencies.
     sys.path.insert(0,str(ROOT/"onw-inspect"))
     import onw
-    from onw.runtime import SegmentedModel
+    from onw import runtime
     from tokenizers import Tokenizer
     import openvino as ov
     import numpy as np
@@ -176,8 +220,16 @@ def load_model():
         raise Unavailable("version")
     tok=Tokenizer.from_file(str(ROOT/"pii"/"tokenizer.json"))
     core=NpuCore()
-    model=SegmentedModel(core,str(ROOT/MODEL),"NPU",
-                         config={"CACHE_DIR":str(ROOT/("compiled-"+MODEL))},npuw_off=True)
+    cache=str(ROOT/("compiled-"+MODEL))
+    # A fresh ONW cache normally starts a compiler subprocess. Keep the same
+    # offline audit hook and actual NPU device check on cold and warm starts.
+    original=runtime._probe
+    runtime._probe=offline_probe(runtime,core,cache)
+    try:
+        model=runtime.SegmentedModel(core,str(ROOT/MODEL),"NPU",
+                                     config={"CACHE_DIR":cache},npuw_off=True)
+    finally:
+        runtime._probe=original
     if not core.count or model.T<1024 or model.S!=4:
         raise Unavailable("shape")
     prefix="<|im_start|>system\n"+prompt+"<|im_end|>\n"
@@ -250,6 +302,13 @@ def main():
             raise PermissionError("offline")
     sys.addaudithook(offline)
     model,forward=load_model()
+    # Fixed sibling module, no web client, plugin search or shared Magpie cache.
+    sys.path.insert(0,str(Path(__file__).resolve().parent))
+    from v14_guard import Guard, REVISION
+    folder=ROOT/"guard-model"/REVISION[:12]
+    detector=None
+    retry_at=0.0
+    import time
     try:
         while True:
             packet=sys.stdin.buffer.readline(FRAME)
@@ -258,6 +317,11 @@ def main():
             if len(packet)>=FRAME or not packet.endswith(b"\n"):
                 return 3
             text=json.loads(packet)
+            query=None
+            if type(text) is list:
+                if len(text)!=2 or type(text[1]) is not str or not 0<len(text[1])<=4096:
+                    return 3
+                text,query=text
             if type(text) is not str or not 0<len(text)<=4096:
                 return 3
             failure=None
@@ -268,13 +332,24 @@ def main():
                 chunks=[]
                 failure=str(exc)
             response=dict(device="NPU.0",chunks=chunks)
+            if query is not None:
+                response["guard"]=None
+                try:
+                    if detector is None and time.monotonic()>=retry_at:
+                        detector=Guard(folder)
+                    if detector is not None:
+                        response["guard"]=detector.detect(query)
+                except Exception:
+                    # A broken optional model never supplies a clean verdict or bypasses Qwen.
+                    if detector is None:
+                        retry_at=time.monotonic()+300
             if failure in ("empty","unfinished","nonfinite","prefix","no boundary"):
                 response["failure"]=failure
             data=json.dumps(response,ensure_ascii=False).encode("utf8")+b"\n"
             if len(data)>=FRAME:
                 return 3
             channel.write(data)
-            del packet,text,chunks,response,data
+            del packet,text,query,chunks,response,data
     finally:
         model.close()
         channel.close()

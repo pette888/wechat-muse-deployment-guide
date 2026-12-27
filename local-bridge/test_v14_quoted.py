@@ -5,6 +5,36 @@ from v14_privacy import Privacy,Unavailable
 
 
 class Quoted(unittest.TestCase):
+    def test_multiline_separator_loss_requires_a_verified_second_pass(self):
+        text = "会议取消，请勿前往。\n新通知另发！"
+        for char in ("\n","，","。","！"):
+            wrapped = "内容为「"+text+"」。"
+            worker = Mock(side_effect=[[(len(text),text.replace(char,"",1))],[(len(wrapped),wrapped)]])
+            self.assertEqual(Privacy(worker)(text),text)
+            self.assertEqual([c.args[0] for c in worker.call_args_list],[text,wrapped])
+
+    def test_multiline_retry_cannot_rewrite_or_discard_a_mask(self):
+        text = "请找小宁核对。\n答辩延期。"
+        first = text.replace("\n","")
+        for second in (first,text.replace("延期","照常"),"已隐藏",""):
+            worker = Mock(side_effect=[[(len(text),first)],[(len(text)+6,"内容为「"+second+"」。")]])
+            with self.assertRaises(Unavailable):
+                Privacy(worker)(text)
+            self.assertEqual(worker.call_count,2)
+        masked = text.replace("小宁","[private_person_1]")
+        worker = Mock(side_effect=[[(len(text),first)],[(len(text)+6,"内容为「"+masked+"」。")]])
+        self.assertEqual(Privacy(worker)(text),masked)
+        for wrong in (masked.replace("\n",""),text.replace("延",""),text.replace("。",""),""):
+            worker = Mock(return_value=[(len(text),wrong)])
+            with self.assertRaises(Unavailable):
+                Privacy(worker)(text)
+            worker.assert_called_once()
+
+    def test_multiline_retry_keeps_deterministic_privacy(self):
+        text = "口令是碧海星辰。\n明天不要来！"
+        worker = Mock(side_effect=[[(len(text),text.replace("\n",""))],[(len(text)+6,"内容为「"+text+"」。")]])
+        self.assertEqual(Privacy(worker)(text),"口令是[secret_1]。\n明天不要来！")
+
     def test_rewritten_chinese_retry_requires_exact_wrapper(self):
         for original,first in (("嗯嗯嗯","嗯嗯"),("明天组会取消别过来","明天组会取消别过去"),
                                ("刚才发的原通知已经改期了","刚才的原通知已经改期了")):

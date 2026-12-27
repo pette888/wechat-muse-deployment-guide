@@ -20,7 +20,7 @@ python -I -B -X utf8 scripts/privacy_regression.py
 python -I -B -X utf8 scripts/privacy_regression.py --npu --root "D:\MuseBridge"
 ```
 
-脚本先调用安装入口的只读校验，再使用公开版 `local-bridge/v14_privacy.py` 和 `v14_npu.py`。不自动安装、下载或切换到 CPU。预热必须获得 `NPU.0` 回执并保留普通句子。之后依次处理 244 条样本，完成时只打印统计和失败行号。首次编译可能更新本机模型缓存。
+脚本先调用安装入口的只读校验，再使用公开版 `local-bridge/v14_privacy.py` 和 `v14_npu.py`。不自动安装或下载。千问只用 NPU，Guard 可使用 CPU。预热必须获得 `NPU.0` 回执、保留普通句子并确认 Guard 可用。结尾检查 Guard 没有处理异常。之后依次处理 244 条样本，完成时只打印统计和失败行号。首次编译可能更新本机模型缓存。
 
 | 字段 | 含义 |
 |---|---|
@@ -28,6 +28,7 @@ python -I -B -X utf8 scripts/privacy_regression.py --npu --root "D:\MuseBridge"
 | `retained` | 仍能匹配的预期保留片段数量 |
 | `pending` | 输出为空或模型暂时不可用的样本数。该样本不计遮盖或保留成功 |
 | `failed_rows` | 待处理、漏遮或保留不足的样本行号，从 1 开始 |
+| `guard` | 补充检测器的在线状态、NPU 是否可用、CPU 与 NPU 处理次数、错误及缓存命中次数。包含预热，不代表消息送达次数 |
 | `cold_ms`、`p50_ms`、`p95_ms` | 首次预热时间、随后每条完整处理耗时的中位数和第 95 百分位，单位为毫秒 |
 
 退出码 0 表示所选检查通过，1 表示实测完成但仍有失败行，2 表示参数、样本或运行环境错误。核对 `inference` 可区分实测和自检。

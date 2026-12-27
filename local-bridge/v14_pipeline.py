@@ -264,7 +264,16 @@ class Pipeline:
         if not view or view["ref"]!=ref or view["time"]!=row["ts"]:
             raise ValueError("changed anchor")
         text,signature = self._content(room,target,view)
-        return text,signature,view["sender"] or ""
+        # Before the direction fix, a distinct Alpha account selector made
+        # some sent rows hash as 'other'. Only repair an unchanged, already
+        # sealed legacy excerpt. Never accept the old hash on a live review.
+        legacy = None
+        if ("direction" not in row and "excerpt_source" in row and view["direction"]=="self"
+                and target.get("direction") in (2,"2") and view["sender"]
+                and view["sender"]!=self.reader.pseudonym(room,self.d.account)
+                and not {"is_self","isSelf"}.intersection(target)):
+            legacy = self._content(room,target,dict(view,direction="other"))[1]
+        return text,signature,view["sender"] or "",legacy
 
     def _digest(self):
         private_dir(self.path.parent)
@@ -328,14 +337,15 @@ class Pipeline:
             raise ValueError("changed device")
         if repair:
             current()
-        text,signature,sender = self._locate(ref,row,room,epoch)
+        text,signature,sender,legacy = self._locate(ref,row,room,epoch)
         current()
         salt = self.d.state["salt"]
         proof = key(salt,signature)
         if row.get("rechecking_wake",proof)!=proof:
             raise ValueError("changed unread source")
         if repair and row.get("excerpt_source",proof)!=proof:
-            raise ValueError("changed original")
+            if not legacy or "excerpt" not in row or row["excerpt_source"]!=key(salt,legacy):
+                raise ValueError("changed original")
         if text.strip() and self.model is None:
             try:
                 self.model = self.factory()

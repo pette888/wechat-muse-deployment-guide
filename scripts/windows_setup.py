@@ -39,7 +39,7 @@ release_policy.py release_runtime.py release_source.py release_review.py
 v6_direct.py v6_link.py v6_vault.py v6_pair.py v6_pair_hashes.json
 v13_connector.py v13_delivery.py v13_feed.py v13_local.py v13_origin.py
 v13_pair.py v13_resident.py v13_review.py v13_scheduled.py v13_service.ps1
-v13_tools.py v14_npu.py v14_pipeline.py v14_privacy.py v14_rollback.py
+v13_tools.py v14_guard.py v14_guard_rules.py v14_mailbox.py v14_npu.py v14_reconnect.py v14_pipeline.py v14_privacy.py v14_rollback.py
 v14_scope.py v14_review_recovery.py Tray.cs V13.md Muse.txt
 """.split()
 ROOT_FIELDS = {"alpha_mcp.py": 1, "bridge.py": 1, "live.py": 2, "release_runtime.py": 1,
@@ -747,7 +747,7 @@ def healthy(pulse, conf, now):
     return (pulse.get("stage") == "online" and 0 <= now - pulse.get("time", 0) < 45
             and pulse.get("grant") == key(conf)
             and all(pulse.get(k) is True for k in ("alpha", "muse", "analysis_only", "scheduled_ready",
-                                                   "immediate", "npu_online"))
+                                                   "immediate", "npu_online", "guard_online"))
             and pulse.get("route_unavailable") is False
             and all(pulse.get(k) == 0 for k in ("gaps", "send_unknown"))
             # V14 keeps the count of earlier unanswered batches after a verified handoff.

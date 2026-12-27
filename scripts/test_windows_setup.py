@@ -152,7 +152,11 @@ class Case(unittest.TestCase):
         self.assertEqual(set(files), set(win.APP_FILES))
         self.assertNotIn(win.TEMPLATE.encode(), b"".join(files.values()))
         self.assertEqual(json.loads(marker)["source"], win.tree_hash(files))
-        self.assertEqual(len(files), 41)
+        self.assertEqual(len(files), 45)
+        self.assertIn("v14_mailbox.py", files)
+        self.assertIn("v14_reconnect.py", files)
+        self.assertIn("v14_guard.py", files)
+        self.assertIn("v14_guard_rules.py", files)
         self.assertIn("v14_review_recovery.py", files)
         self.assertIn("手动切到 WinUSB", files["v6_pair.py"].decode())
         self.assertIn("6 分钟", files["v6_pair.py"].decode())
@@ -482,7 +486,7 @@ class Case(unittest.TestCase):
 
     def test_health_is_not_just_a_process(self):
         pulse = dict(stage="online", grant="grant", time=NOW, alpha=True, muse=True, analysis_only=True,
-                     scheduled_ready=True, immediate=True, npu_online=True, route_unavailable=False,
+                     scheduled_ready=True, immediate=True, npu_online=True, guard_online=True, route_unavailable=False,
                      gaps=0, send_unknown=0, unknown=0, incomplete=False)
         with patch.dict(sys.modules, {"release_policy": NS(key=lambda _: "grant")}):
             self.assertTrue(win.healthy(pulse, {}, NOW))
@@ -491,7 +495,8 @@ class Case(unittest.TestCase):
             self.assertFalse(win.healthy(dict(pulse, privacy_retry=1), {}, NOW))
             for change in [dict(time=NOW - 45), dict(time=NOW + 1), dict(stage="waiting_alpha"),
                            dict(gaps=1), dict(unknown=1), dict(send_unknown=1), dict(grant="different"),
-                           dict(immediate=False), dict(npu_online=False), dict(route_unavailable=True)]:
+                           dict(immediate=False), dict(npu_online=False), dict(guard_online=False),
+                           dict(route_unavailable=True)]:
                 self.assertFalse(win.healthy(dict(pulse, **change), {}, NOW))
         info = dict(mode="live", stream="LIVE", updated=NOW, release="14", reviewSource="scheduled",
                     delivery="event+fallback", echoFilter=True, exportEnabled=False)

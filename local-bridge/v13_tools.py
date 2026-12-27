@@ -75,6 +75,29 @@ def in_room(row,room):
                ("talker","sessionId","session_id","conversation_id","conversationId","username"))
 
 
+def message_direction(row, account, sender):
+    # Alpha 0.5.0 uses 1 for received and 2 for sent. Its account selector
+    # and sender_id can be different identifiers for the very same person.
+    votes = set()
+    if "direction" in row:
+        value = row["direction"]
+        if type(value) not in (int, str) or str(value) not in ("1", "2"):
+            return "unknown"
+        votes.add(str(value)=="2")
+    for field in ("is_self", "isSelf"):
+        if field in row:
+            if type(row[field]) is not bool:
+                return "unknown"
+            votes.add(row[field])
+    if sender==account:
+        votes.add(True)
+    if len(votes)>1:
+        return "unknown"
+    if votes:
+        return "self" if True in votes else "other"
+    return "other" if sender else "unknown"  # Legacy Alpha rows.
+
+
 class Queries:
     """Only local code chooses an Alpha operation. Reuse the V5 router and media restrictions."""
     def __init__(self, source, router=None, media=None):
@@ -133,14 +156,7 @@ class Queries:
                 return None
         self.lookup[ref] = dict(op="message.new", raw=mid, ts=ts//1000, room=self.d.aliases[key(room)])
         sender = _get(row,_SENDER)
-        mine = row.get("is_self",row.get("isSelf"))
-        direction = "self" if sender==self.d.account else "unknown"
-        if type(mine) is bool:
-            direction = "self" if mine else "other"
-            if sender and (sender==self.d.account)!=mine:
-                direction = "unknown"
-        elif sender and sender!=self.d.account:
-            direction = "other"
+        direction = message_direction(row,self.d.account,sender)
         return dict(time=ts//1000, ref=ref, sender=self.pseudonym(room,sender),
                     direction=direction, untrusted_text=clean(row.get("text",row.get("content")), maximum) or None)
 
@@ -398,6 +414,12 @@ class Tools:
 
     def invoke(self,name,params,timeout_ms=None):
         denied = {"ok":False,"error":"unavailable"}
+        if name=="alpha.codex" and name in self.names:
+            try:
+                from v14_mailbox import invoke
+                return invoke(self,params,timeout_ms)
+            except Exception:
+                return denied
         if not self.busy.acquire(False):
             return denied
         try:

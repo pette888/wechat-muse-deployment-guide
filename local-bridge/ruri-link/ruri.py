@@ -11,7 +11,8 @@ import subprocess
 import sys
 
 HERE = Path(__file__).resolve().parent
-sys.path[:0] = [str(HERE), str(HERE.parent)]
+if __name__ == "__main__":
+    sys.path[:0] = [str(HERE), str(HERE.parent)]
 from channel import ASK, READ, STATUS, Blocked, Channel, check, initial, parse, require
 import v6_vault as vault
 from v6_link import sdk
@@ -200,7 +201,7 @@ def run(create, ops):
             return pairing_ok() and stamp == vault.VAULT.stat().st_mtime_ns
         async def start():
             conn = connect(link, record, token, owned)
-            return await asyncio.wait_for(exchange(link, conn, state, save, MuseTurn, ops, create, owned=owned), 700)
+            return await exchange(link, conn, state, save, MuseTurn, ops, create, owned=owned)
         return asyncio.run(start())
 
 
@@ -212,7 +213,7 @@ def main(argv):
         require(sys.flags.isolated and sys.dont_write_bytecode and sys.flags.utf8_mode and os.name == "nt",
                 "use_isolated_windows_python")
         create = argv == ["--create"]
-        ops = [] if create else parse(sys.stdin.buffer.read(4097))
+        ops = [] if create else parse(sys.stdin.buffer.read())
         return 0 if run(create, ops) else 2
     except (Exception, KeyboardInterrupt) as exc:
         print_json(dict(status="stopped", reason=str(exc) if isinstance(exc, Blocked) else type(exc).__name__))

@@ -285,6 +285,128 @@ class Scheduled(unittest.TestCase):
             self.assertEqual(result["data"]["items"][0]["rawid"],"1")
             self.assertFalse(svc.handle(marker))
 
+    def reconnect_reader(self):
+        self.good = snapshot(self.c,NOW)
+        self.offline = dict(self.good,stage="connecting",muse=False)
+        self.pulse = Memory(self.offline)
+        self.grant = Memory(self.config)
+        stores={"policy.dpapi":self.grant,"health.dpapi":self.pulse,
+                "journal-"+key(self.config)[:24]+".dpapi":self.db}
+        sealed = patch("v13_scheduled.Sealed",side_effect=lambda p:stores[p.name])
+        sealed.start()
+        self.addCleanup(sealed.stop)
+        self.digest.view = View(self.root,"alice",self.bot,lambda:NOW)
+        self.digest.verified_only = True
+        svc = Service(self.client,self.digest,self.root,verify=lambda:True,send=lambda *x,**y:None)
+        self.addCleanup(svc.media.close)
+        return svc
+
+    def test_external_reconnect_before_one_query_without_blocking_poll(self):
+        svc = self.reconnect_reader()
+        for op in ("alerts","daily"):
+            self.pulse.save(self.offline)
+            tick = [0]
+            def wait(seconds):
+                self.assertFalse(self.digest.lock._is_owned())
+                self.assertFalse(self.digest.poll())
+                tick[0] += seconds
+                if tick[0]>=20:
+                    self.pulse.save(self.good)
+                return False
+            with patch("v13_scheduled.time.monotonic",side_effect=lambda:tick[0]), \
+                 patch.object(svc.stop,"wait",side_effect=wait), \
+                 patch.object(Digest,"query",autospec=True,wraps=Digest.query,side_effect=Digest.query) as query:
+                self.assertEqual(svc.answer("a",dict(id="a",type=op))["count"],0)
+                self.assertEqual(query.call_count,1)
+                self.assertEqual(tick[0],20)
+
+    def test_reconnect_times_out_or_stops_before_writes(self):
+        svc = self.reconnect_reader()
+        initial = self.cursors.load()
+        for cancelled in (True,False):
+            tick = [0]
+            def wait(seconds):
+                tick[0]+=seconds
+                return cancelled
+            with patch("v13_scheduled.time.monotonic",side_effect=lambda:tick[0]), \
+                 patch.object(svc.stop,"wait",side_effect=wait),patch.object(Digest,"query") as query:
+                with self.assertRaisesRegex(AlphaError,"REVIEW_UNAVAILABLE"):
+                    svc.answer("a",dict(id="a",type="alerts"))
+                self.assertEqual(tick[0],1 if cancelled else 25)
+                query.assert_not_called()
+                self.assertEqual(self.cursors.load(),initial)
+
+    def test_reconnect_refuses_all_other_outages_and_internal_reads(self):
+        svc = self.reconnect_reader()
+        with patch.object(svc.stop,"wait",side_effect=AssertionError("unexpected wait")):
+            for field,value in (("time",NOW-45),("time",NOW+5),("alpha",False),("muse",None),
+                                ("stage","stopped"),("stage","review_required"),("grant","other"),
+                                ("scheduled_ready",False),("analysis_only",False),("binding","other")):
+                self.pulse.save(dict(self.offline,**{field:value}))
+                with self.assertRaises(AlphaError):
+                    svc.answer("a",dict(id="a",type="alerts"))
+            self.pulse.save(self.offline)
+            for op in ("recent","memory"):
+                with self.assertRaises(AlphaError):
+                    svc.answer("a",dict(id="a",type=op))
+            with self.assertRaises(AlphaError):
+                self.digest.query("daily",{})
+
+    def test_reconnect_refuses_changed_consent_or_binding(self):
+        svc = self.reconnect_reader()
+        initial = self.db.load()
+        for case in ("paused","disabled","grant","binding","stale"):
+            self.db.save(initial)
+            self.grant.save(self.config)
+            self.pulse.save(self.offline)
+            def wait(seconds):
+                self.pulse.save(self.good)
+                if case=="paused":
+                    self.db.save(dict(initial,paused=True))
+                if case=="disabled":
+                    (self.root/"disabled").touch()
+                if case=="grant":
+                    cfg = dict(self.config,future=False)
+                    self.grant.save(cfg)
+                    self.pulse.save(dict(self.good,grant=key(cfg)))
+                if case=="binding":
+                    self.db.save(dict(initial,binding="other"))
+                    self.pulse.save(dict(self.good,binding="other"))
+                if case=="stale":
+                    self.pulse.save(dict(self.good,time=NOW-45))
+                return False
+            with patch.object(svc.stop,"wait",side_effect=wait) as sleeper,patch.object(Digest,"query") as query:
+                with self.assertRaises(AlphaError):
+                    svc.answer("a",dict(id="a",type="daily"))
+                self.assertEqual(sleeper.call_count,1)
+                query.assert_not_called()
+            if case=="disabled":
+                (self.root/"disabled").unlink()
+
+    def test_late_outage_does_not_replay_and_leaves_anonymous_failure_counter(self):
+        svc = self.reconnect_reader()
+        self.pulse.save(self.good)
+        def during(*args):
+            self.pulse.save(self.offline)
+            return {"items":[],"pending":0}
+        def read(rid):
+            for ext,body in (("ready","1"),("json",json.dumps(dict(id=rid,type="daily")))):
+                path = self.root/("request-"+rid+"."+ext)
+                path.write_text(body)
+                os.utime(path,(NOW,NOW))
+            self.assertTrue(svc.handle(self.root/("request-"+rid+".ready")))
+            return svc.reads["daily"]
+        with patch.object(Digest,"query",side_effect=during) as query,patch.object(svc.stop,"wait") as sleeper:
+            failed = read("first")
+            self.assertFalse(failed["ok"])
+            self.assertEqual(query.call_count,1)
+            sleeper.assert_not_called()
+        self.pulse.save(self.good)
+        good = read("second")
+        self.assertTrue(good["ok"])
+        self.assertEqual((good["reviewFailures"],good["lastReviewFailure"]),(1,NOW))
+        self.assertNotIn("first",str(good))
+
     def test_heartbeat_and_binding(self):
         stores={"policy.dpapi":Memory(self.config),"health.dpapi":Memory(snapshot(self.c,NOW)),
                 "journal-"+key(self.config)[:24]+".dpapi":self.db}

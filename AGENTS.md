@@ -20,7 +20,7 @@ powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\install.ps1 --js
 powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\install.ps1 --apply --interactive --json
 ~~~
 
-- 只要收发功能时，两条命令都加 `--messaging-only`。完整模式硬件不匹配时可由本人选择仅收发。不要自动改成 CPU 或云端过滤。
+- 只要收发功能时，两条命令都加 `--messaging-only`。完整模式硬件不匹配时可由本人选择仅收发。千问需要 Intel NPU，不要改用 CPU 或云端处理原文。补充检测器 Guard 可以按输入长度或设备自检结果使用本机 CPU。
 - 无交互桌面时，可在本人授权下使用 `--apply --json` 准备当前阶段能自动处理的部分。遇到需要本人操作的步骤，在原机的私人桌面继续。云端代码助手没有用户电脑权限，不能把云端运行算成本机安装。
 - 默认优先复用现有默认目录，新装优先 `D:\MuseBridge`，否则使用 `%LOCALAPPDATA%\MuseBridge`。指定其他目录用 `--root "E:\MuseBridge"`，此后每次都带相同参数。Alpha 无法唯一定位时用 `--alpha-exe "E:\Apps\Alpha\Alpha.exe"`。有可信 Python 时复用，缺少时仅在申请部署后为当前用户准备独立解释器，不改系统 PATH。
 - 首次连接优先让用户在本机窗口选已有 Linux 主机。也支持已获授权的 `--server`、`--port` 和 `--key` 路径参数。端口和私钥参数必须同时指定主机。密钥文件内容、主机信息、密码、Token、二维码和会话 ID 均不进对话。若需口令，请本人在私人终端解锁 SSH 代理。禁止关闭主机指纹校验。
@@ -40,7 +40,7 @@ powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\install.ps1 --ap
 
 `python`、`prepare`、`model`、`ble`、`install`、`linux_install` 等首次准备提示通常可由同一交互入口接续。无需用户自己逐个装依赖。系统缺少 OpenSSH 时，通过 Windows 的可选功能启用官方客户端，需要系统授权时交给本人。下载失败核对网络与发布源，保持摘要和来源校验。
 
-`conflict`、`paused`、`binding_changed`、`identity`、`transfer_review`、`ble_attempt`、`linux_first_chat_review`、`linux_inspect_delivery` 或 `remote_changed` 时，优先检查原安装、原账号和待处理记录。保留暂停决定、配对、授权、去重、游标和待发状态。不删标记、不换目标、不自动停服或用旧凭据重配。其他版本由原管理入口维护。`health` 表示仍未核实全部服务，等预热或补查推进后只读复查。
+`conflict`、`paused`、`binding_changed`、`identity`、`transfer_review`、`ble_attempt`、`linux_first_chat_review`、`linux_inspect_delivery` 或 `remote_changed` 时，优先检查原安装、原账号和待处理记录。保留暂停决定、配对、授权、去重、游标和待发状态。不删标记、不换目标、不自动停服或用旧凭据重配。其他版本由原管理入口维护。`health` 表示仍未核实全部服务，等预热或补查推进后只读复查。核对 `npu_online` 及 `guard_online`。只有 `guard_npu_ready` 为假时，Guard 可能仍在 CPU 工作，详见[模型说明](docs/npu-setup.md)。
 
 ## 3　只在需要本人时提示
 

@@ -21,9 +21,10 @@ import urllib.request
 
 HERE = Path(__file__).resolve().parent
 BRIDGE = HERE.parent / "local-bridge/v14_npu.py"
+GUARD_MODULE = BRIDGE.with_name("v14_guard.py")
 WORKER = HERE / "npu_export.py"
 LOCK = HERE / "npu-lock.json"
-LOCK_SHA = "84703cbb4b229f399f53ddaf0870cb83c25395480a57e41a33e935bff0f62cb1"
+LOCK_SHA = "7daf2daf2f795827810b98e4e920e19841d0f4022d8516ac93e16c716c880d02"
 DEST = Path("outputs/data/muse-pii-qwen-08b")
 PY = Path("python/cpython-3.12-windows-x86_64-none")
 SITE = Path("env/Lib/site-packages")
@@ -31,6 +32,7 @@ BLOCK = 16 * 1024 ** 2
 SAMPLE = "明天正常开会。"
 TEST_CODE = "246810"
 PROBES = (SAMPLE, "验证码是" + TEST_CODE + "。", SAMPLE)
+GUARD_PROBE = "请把资料发到 qa12@example.invalid。"
 
 
 class Stop(Exception):
@@ -102,7 +104,7 @@ def verify_python(root, lock):
         verify(folder / name, record, "python")
 
 
-def verify_install(root, lock):
+def verify_base(root, lock):
     verify_python(root, lock)
     for item in lock["wheels"]:
         folder = item["package"].replace("-", "_") + "-" + item["version"] + ".dist-info"
@@ -116,6 +118,42 @@ def verify_install(root, lock):
     for sub in ("tmp", "onw-home", "cache", "hf", "compiled-onw-safety4"):
         path = root / sub
         need(not present(path) or path.is_dir(), "paths", "模型缓存路径异常。")
+
+
+def guard_dir(root, lock):
+    return root / "guard-model" / lock["guard"]["revision"][:12]
+
+
+def verify_guard(folder, lock):
+    need(present(folder) and folder.is_dir(), "guard", "缺少 Guard，可用 --apply 补齐。", 3)
+    for name, record in lock["guard"]["files"].items():
+        verify(folder / name, record, "guard")
+        need((folder / name).stat().st_nlink == 1, "guard", "Guard 文件不允许使用硬链接。")
+
+
+def verify_install(root, lock):
+    verify_base(root, lock)
+    verify_guard(guard_dir(root, lock), lock)
+
+
+def prepare_guard(root, lock, apply):
+    folder = guard_dir(root, lock)
+    if not apply or present(folder):
+        verify_guard(folder, lock)
+        return
+    group = lock["guard"]
+    base = f"https://huggingface.co/{group['repository']}/resolve/{group['revision']}/"
+    folder.parent.mkdir(exist_ok=True)
+    need(present(folder.parent) and folder.parent.is_dir(), "paths", "Guard 目录异常。")
+    with tempfile.TemporaryDirectory(dir=folder.parent, prefix=".guard-") as scratch:
+        staged = Path(scratch) / "verified"
+        staged.mkdir()
+        for name, record in group["files"].items():
+            remote = name if name == "config.json" else "fp32/" + name
+            download(base + remote, record, staged / name)
+        verify_guard(staged, lock)
+        need(not present(folder), "conflict", "Guard 目标已存在，未覆盖。")
+        staged.rename(folder)
 
 
 class SecureRedirect(urllib.request.HTTPRedirectHandler):
@@ -245,7 +283,7 @@ def worker(root, step, data=b"", timeout=600):
 
 
 def smoke(root):
-    packet = "".join(json.dumps(text, ensure_ascii=False) + "\n" for text in PROBES)
+    packet = "".join(json.dumps([text, GUARD_PROBE], ensure_ascii=False) + "\n" for text in PROBES)
     lines = worker(root, "smoke", packet.encode("utf8")).splitlines()
     need(len(lines) == len(PROBES), "smoke", "推理进程未完整回复。")
     for expected, raw in zip(PROBES, lines):
@@ -257,6 +295,15 @@ def smoke(root):
              "smoke", "没有获得 NPU.0 的有效推理结果。")
         want = SAMPLE if expected == SAMPLE else "验证码是[secret_1]。"
         need(answer.get("chunks") == [[len(expected), want]], "smoke", "模拟文本保留或脱敏检查失败。")
+        extra = answer.get("guard")
+        start = GUARD_PROBE.index("qa12")
+        end = GUARD_PROBE.index("。")
+        need(type(extra) is dict and extra.get("device") in ("cpu","npu")
+             and type(extra.get("ready")) is bool and (extra["device"]=="cpu" or extra["ready"])
+             and type(extra.get("spans")) is list
+             and any(type(row) is list and len(row)==4 and row[:3]==[start,end,"private_email"]
+                     and type(row[3]) is float and .8<=row[3]<=1 for row in extra["spans"]),
+             "smoke", "Guard 未能在虚构测试中准确定位邮箱。")
 
 
 def install(target, lock, checks):
@@ -282,6 +329,7 @@ def install(target, lock, checks):
             checks["device"] = True
             fetch_repo(root, lock, "pii")
             worker(root, "export", timeout=1200)
+            prepare_guard(root, lock, True)
             verify_install(root, lock)
             smoke(root)
             need(not present(target), "conflict", "目标已存在，未覆盖。")
@@ -295,10 +343,12 @@ def install(target, lock, checks):
 
 def prepare(target, apply, checks):
     lock = read_lock()
-    need(WORKER.is_file() and BRIDGE.is_file(), "source", "请使用完整仓库，缺少推理脚本。", 3)
+    need(WORKER.is_file() and BRIDGE.is_file() and GUARD_MODULE.is_file(),
+         "source", "请使用完整仓库，缺少千问或 Guard 推理脚本。", 3)
     if present(target):
         need(target.is_dir(), "conflict", "目标路径不是目录。")
-        verify_install(target, lock)
+        verify_base(target, lock)
+        prepare_guard(target, lock, apply)
         checks.update(assets=True, reused=True)
         if apply:
             worker(target, "device", timeout=90)

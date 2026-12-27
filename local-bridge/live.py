@@ -252,6 +252,8 @@ class Service:
             fields = {"alerts":{"after"}, "recent":{"after"}, "memory":{"keyword","offset"}, "daily":{"date","offset"}}
             if params.keys() - fields[op] - {"limit"}:
                 raise ValueError()
+            if op in ("alerts","daily") and getattr(self.store,"verified_only",False) is True:
+                return self.store.query(op,params,stop=self.stop)
             return self.store.query(op,params)
         if op=="history":
             if not self.history:
@@ -328,7 +330,12 @@ class Service:
                 # Only completed file replies. The tray's internal 21:00 summary
                 # must never be mistaken for an external daily read or delivery.
                 last=self.reads.get(op,{})
-                self.reads={**self.reads,op:dict(calls=last.get("calls",0)+1,at=int(time.time()),
+                now=int(time.time())
+                # Preserve just the time and count across later successful polls.
+                failures={k:last[k] for k in ("reviewFailures","lastReviewFailure") if k in last}
+                if result.get("error")=="REVIEW_UNAVAILABLE":
+                    failures.update(reviewFailures=last.get("reviewFailures",0)+1,lastReviewFailure=now)
+                self.reads={**self.reads,op:dict(calls=last.get("calls",0)+1,at=now,**failures,
                               ok=result["ok"],success=last.get("success",0)+int(result["ok"]),
                               **(totals if result["ok"] else {}))}
         return True

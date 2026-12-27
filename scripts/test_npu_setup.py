@@ -35,7 +35,9 @@ def sig(data):
 
 def replies(device="NPU.0", mask="[secret_1]"):
     texts = [npu.SAMPLE, "验证码是" + mask + "。", npu.SAMPLE]
-    return b"".join(json.dumps(dict(device=device, chunks=[[len(probe), output]])).encode() + b"\n"
+    extra = dict(ready=True, device="npu", spans=[[npu.GUARD_PROBE.index("qa12"),
+                 npu.GUARD_PROBE.index("。"),"private_email",.97]])
+    return b"".join(json.dumps(dict(device=device, chunks=[[len(probe), output]], guard=extra)).encode() + b"\n"
                     for probe, output in zip(npu.PROBES, texts))
 
 
@@ -57,6 +59,8 @@ class Case(unittest.TestCase):
 
     def fake_runtime(self):
         lock = {"python": {"files": {"python.exe": sig(b"stub")}},
+                "guard": {"repository":"example/guard", "revision":"a"*40,
+                          "files":{"model.onnx":sig(b"test-guard")}},
                 "wheels": [{"package": "example", "version": "1.0"}],
                 "pii": {"files": {"README.md": sig(b"model")}},
                 "onw-inspect": {"files": {"onw/__init__.py": sig(b"onw")}},
@@ -86,11 +90,13 @@ class Case(unittest.TestCase):
                 write(root / "onw-safety4/engine.json", b"graph")
                 return b""
             self.assertEqual(step, "smoke")
-            self.assertEqual([json.loads(x) for x in data.splitlines()], list(npu.PROBES))
+            self.assertEqual([json.loads(x) for x in data.splitlines()], [[x,npu.GUARD_PROBE] for x in npu.PROBES])
             return replies()
 
         self.boot = self.ctx.enter_context(patch.object(npu, "bootstrap", side_effect=bootstrap))
         self.fetch = self.ctx.enter_context(patch.object(npu, "fetch_repo", side_effect=fetch))
+        self.guard_fetch = self.ctx.enter_context(patch.object(
+            npu,"download",side_effect=lambda url,record,dest:write(dest,b"test-guard")))
         self.worker = self.ctx.enter_context(patch.object(npu, "worker", side_effect=worker))
 
     def test_lock_and_expected_layout(self):
@@ -100,6 +106,11 @@ class Case(unittest.TestCase):
         self.assertEqual(len(lock["onw-safety4"]), 19)
         self.assertEqual(len(lock["pii"]["files"]), 9)
         self.assertEqual(len(lock["onw-inspect"]["files"]), 78)
+        spec = importlib.util.spec_from_file_location("v14_guard", HERE.parent / "local-bridge/v14_guard.py")
+        guard = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(guard)
+        self.assertEqual(guard.REVISION,lock["guard"]["revision"])
+        self.assertEqual(guard.FILES,{k:d["sha256"] for k,d in lock["guard"]["files"].items()})
         for item in lock["wheels"]:
             self.assertTrue(item["url"].startswith("https://files.pythonhosted.org/packages/"))
             self.assertTrue(item["url"].endswith(".whl"))
@@ -139,6 +150,25 @@ class Case(unittest.TestCase):
         self.assertEqual(exc.exception.code, 3)
         self.assertEqual(list(self.temp.iterdir()), [])
 
+    def test_incomplete_checkout_before_download(self):
+        self.fake_runtime()
+        with patch.object(npu,"GUARD_MODULE",self.temp/"missing.py"),self.assertRaises(npu.Stop) as exc:
+            npu.prepare(self.dest,True,self.checks)
+        self.assertEqual(exc.exception.step,"source")
+        self.boot.assert_not_called()
+        self.guard_fetch.assert_not_called()
+
+    def test_guard_device_status_consistent(self):
+        def packet(device):
+            rows=[json.loads(x) for x in replies().splitlines()]
+            for row in rows:
+                row["guard"].update(device=device,ready=False)
+            return b"".join(json.dumps(row).encode()+b"\n" for row in rows)
+        with patch.object(npu,"worker",return_value=packet("cpu")):
+            npu.smoke(self.temp)
+        with patch.object(npu,"worker",return_value=packet("npu")),self.assertRaises(npu.Stop):
+            npu.smoke(self.temp)
+
     def test_apply_then_reuse(self):
         self.fake_runtime()
         npu.prepare(self.dest, True, self.checks)
@@ -164,6 +194,32 @@ class Case(unittest.TestCase):
             npu.prepare(self.dest, True, self.checks)
         self.boot.assert_not_called()
         self.assertEqual(marker.read_bytes(), b"preserve")
+
+    def test_guard_isolated_install_and_repair(self):
+        self.fake_runtime()
+        npu.prepare(self.dest,True,self.checks)
+        folder = npu.guard_dir(self.dest,npu.read_lock())
+        self.assertTrue(self.guard_fetch.call_args.args[0].endswith("/fp32/model.onnx"))
+        folder.rename(folder.with_name("previous"))
+        with self.assertRaises(npu.Stop) as missing:
+            npu.prepare(self.dest,False,{})
+        self.assertEqual((missing.exception.code,missing.exception.step),(3,"guard"))
+        self.guard_fetch.assert_called_once()
+        npu.prepare(self.dest,True,{})
+        self.assertEqual(self.guard_fetch.call_count,2)
+        self.boot.assert_called_once()
+        self.assertTrue((folder.parent/"previous"/"model.onnx").is_file())
+        (folder/"model.onnx").write_bytes(b"invalid")
+        with self.assertRaises(npu.Stop):
+            npu.prepare(self.dest,True,{})
+        self.assertEqual((folder/"model.onnx").read_bytes(),b"invalid")
+        self.assertEqual(self.guard_fetch.call_count,2)
+
+    def test_bad_guard_offsets_do_not_pass_smoke(self):
+        for info in [None,{},dict(ready=True,device="npu",spans=[[0,1,"private_email",1.0]])]:
+            data=b"".join(json.dumps(dict(json.loads(x),guard=info)).encode()+b"\n" for x in replies().splitlines())
+            with patch.object(npu,"worker",return_value=data),self.assertRaises(npu.Stop):
+                npu.smoke(self.temp)
 
     def test_corruption_blocks_execution(self):
         self.fake_runtime()
@@ -232,9 +288,10 @@ def main():
     assert ROOT == Path.cwd() and PYTHON.is_relative_to(ROOT)
     assert sys.argv[1:] == ['--filter']
     for line in sys.stdin:
-        text = json.loads(line)
+        text, probe = json.loads(line)
         masked = text.replace('246810', '[secret_1]')
-        print(json.dumps(dict(device='NPU.0', chunks=[[len(text), masked]])))
+        extra = dict(ready=True,device='npu',spans=[[probe.index('qa12'),probe.index('。'),'private_email',.97]])
+        print(json.dumps(dict(device='NPU.0', chunks=[[len(text), masked]], guard=extra)))
     return 0
 """, encoding="utf8")
         def run_fixture(root, args, step, timeout, data):

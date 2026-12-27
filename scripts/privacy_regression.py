@@ -71,6 +71,7 @@ def measure(rows, privacy, unavailable):
     start = time.perf_counter()
     require(privacy("明天正常开会。") == "明天正常开会。" and privacy.worker.device == "NPU.0")
     cold = round(1000 * (time.perf_counter() - start))
+    require(privacy.guard_stats()["guard_online"])
     masked = retained = pending = visible = 0
     latency, failed = [], []
     for n, row in enumerate(rows, 1):
@@ -88,7 +89,9 @@ def measure(rows, privacy, unavailable):
             visible += len(row["hide"]) - hit
         if delayed or hit != len(row["hide"]) or kept != len(row["keep"]):
             failed.append(n)
-    return dict(device="NPU.0", cold_ms=cold, p50_ms=round(statistics.median(latency)),
+    stats = privacy.guard_stats()
+    require(stats["guard_online"] and not stats["guard_errors"])
+    return dict(device="NPU.0", guard=stats, cold_ms=cold, p50_ms=round(statistics.median(latency)),
                 p95_ms=round(sorted(latency)[math.ceil(len(latency) * 0.95) - 1]),
                 masked=masked, retained=retained, visible=visible, pending=pending,
                 failed_rows=failed)
@@ -122,6 +125,8 @@ def inference(rows, root):
     # LocalWorker launches its own __file__ in the model directory. Route the child
     # through this wrapper so a custom root is applied in both processes, in memory.
     worker.__file__ = str(Path(__file__).resolve())
+    module("v14_guard")
+    module("v14_guard_rules")
     module_privacy = module("v14_privacy")
     privacy = module_privacy.Privacy()
     try:

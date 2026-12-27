@@ -711,5 +711,27 @@
       "size": 225,
       "sha256": "8909461a9c66807a27f53bc94247bef8e647592a901d57df0c971bc0a11603cc"
     }
+  },
+  "guard": {
+    "repository": "QuantumNous/astrlink-guard",
+    "revision": "7216b6a3b897ef903d4b1ba367ae6fb95b0fa5e4",
+    "files": {
+      "model.onnx": {
+        "size": 219740,
+        "sha256": "994d61395afadffd0b81aa94c95f9f7b6ba02e79771b6109a72eeb9b541c156d"
+      },
+      "model.onnx_data": {
+        "size": 147443712,
+        "sha256": "2298b89ea747a212820abb81260027b2bc6383fa6615277e24546e535031b734"
+      },
+      "config.json": {
+        "size": 1804,
+        "sha256": "2c20003590d642e273c03c4c7c82d9849fa75f64bf29a71ec0a0c9a20ba4a150"
+      },
+      "tokenizer.json": {
+        "size": 1502881,
+        "sha256": "0cf3b235ef125658015a6c8026a5fe6f28088bf825101a990ec18a10200feef4"
+      }
+    }
   }
 }

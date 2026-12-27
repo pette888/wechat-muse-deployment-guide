@@ -131,6 +131,8 @@ def snapshot(conn, now):
     with conn.desk.lock:
         s = conn.desk.state
         rows = list(s["rows"].values())
+        model = getattr(conn.desk.pipeline,"model",None)
+        guard_stats = getattr(type(model),"guard_stats",None)
         return dict(time=now,stage="online" if conn.tools.online.is_set() and conn.feed.live else "connecting",
                     muse=conn.tools.online.is_set(),alpha=bool(conn.feed.live),gaps=len(s["gaps"]),
                     incomplete=bool(s["trimmed"]),unknown=s["unknown"],total=s["seq"],
@@ -144,9 +146,11 @@ def snapshot(conn, now):
                     waiting=sum(not r.get("reviewed") for r in rows),
                     accepted=sum(bool(r.get("ack")) for r in s["receipts"]),
                     analysis_only=True, scheduled_ready=bool(getattr(conn.desk,"scheduled",False)),
+                    codex_mail="alpha.codex" in conn.tools.names,
                     immediate=getattr(conn.tools,"personal",None) is not None,
                     route_unavailable=getattr(conn.tools,"route_unavailable",False),
                     **(conn.desk.pipeline.stats() if conn.desk.pipeline is not None else {}),
+                    **(guard_stats(model) if guard_stats is not None else {}),
                     muse_submitted=sum(r.get("notice",{}).get("state")=="muse_ack" for r in rows),
                     send_unknown=sum(r.get("notice",{}).get("state")=="unknown" for r in rows),
                     grant=conn.desk.options["grant"], binding=conn.desk.binding)
@@ -334,6 +338,17 @@ async def worker(root,status):
         # An absent or unreadable optional recovery record grants nothing.
         consent = None
     restore_review_channel(conn,consent)
+    mail_file = root/"codex-mail.dpapi"
+    if mail_file.exists() and conn.tools.personal:
+        try:
+            from v14_mailbox import Mailbox, attach, signature
+            pin = signature(config,conn.desk.binding,conn.tools.personal.saved)
+            def allow_mail():
+                return not (root/"maintenance.off").exists() and still_bound()
+            attach(conn.tools,Mailbox(Sealed(mail_file),pin,allow_mail))
+        except (OSError,ValueError,KeyError,TypeError,ImportError):
+            # A disabled or unusable mailbox may not suppress ordinary review.
+            print("MAIL_DISABLED",flush=True)
     pipeline = Pipeline(conn.feed,config,PRIVATE/config["account"][:24]/"digest.db",still_bound)
     conn.desk.pipeline = pipeline
     conn.desk.guidance += (" 上下文 pending 表示部分资料正在本机处理，可以稍后用新票再核对同一 ref。"
@@ -374,7 +389,8 @@ def main(args):
                  "incomplete","unknown","analysis_only","scheduled_ready","immediate","route_unavailable",
                  "muse_submitted","send_unknown","privacy_ready","privacy_retry","privacy_busy",
                  "privacy_processed","privacy_errors","npu_online","wake_pending","review_handoffs",
-                 "last_wake_http") if type(pulse.get(k)) in (int,bool)))
+                 "guard_online","guard_npu_ready","guard_cpu","guard_npu","guard_errors","guard_hits",
+                 "last_wake_http","codex_mail") if type(pulse.get(k)) in (int,bool)))
             return 0
         return 1
     if args!=["--run"]:
