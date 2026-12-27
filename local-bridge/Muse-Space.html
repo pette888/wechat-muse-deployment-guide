@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>琉璃 · 微信事项</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f2f5f4;font:15px/1.6 system-ui,"Microsoft YaHei",sans-serif;color:#173b35}
+main{max-width:740px;margin:auto;padding:26px 18px 62px}header,.row,nav,.line{display:flex;align-items:center;justify-content:space-between;gap:10px}
+header{margin-bottom:20px}h1{font-size:25px;line-height:1.3;margin:5px 0}small,.sub{color:#55716a;font-size:13px}
+.badge{border-radius:18px;padding:4px 12px;background:#ffe8be;color:#754304;font-size:13px;white-space:nowrap}
+nav{border-radius:14px;background:#e0eae6;padding:4px;gap:3px}button{font:inherit;border:0;background:#e0f1ea;color:#195b49;border-radius:11px;min-height:42px;padding:8px 13px;cursor:pointer}
+button:hover{filter:brightness(.96)}button:focus-visible{outline:3px solid #a7690b}nav button{flex:1;background:transparent;color:#49685f;padding:8px 2px}
+nav [aria-pressed=true]{background:white;color:#104f3e;font-weight:650}section{padding:20px 0}
+.hero{background:#144d42;border-radius:21px;padding:21px;color:white;margin-bottom:15px}.hero small{color:#c4ded4}
+.hero strong{display:block;font-size:28px;margin:4px 0 2px}article{padding:18px;border:1px solid #e1e9e4;margin-bottom:12px;background:white;border-radius:17px}
+h2{font-size:18px;margin:2px 0 6px}p{margin:8px 0}details{margin:12px 0 0;overflow-wrap:anywhere}
+summary{color:#326e5e;cursor:pointer;font-size:14px}.buttons{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
+.primary{background:#176c54;color:#fff}.warn{color:#935912}.done{color:#277b62}
+.line{padding:11px 0;border-bottom:1px solid #eef1ee}.line:last-child{border:0}
+#note{background:#fff4dc;color:#68450d;padding:12px 16px;border-radius:12px;margin-top:13px}#note:empty{display:none}
+footer{font-size:13px;color:#55716a}strong{font-weight:650}
+</style></head><body><main>
+<header><div><small>琉璃　/　微信桥 V6.1</small><h1>我的微信事项</h1></div><span class="badge" id="badge">模拟数据</span></header>
+<nav aria-label="查看范围"><button data-view="today">今天</button><button data-view="week">近七天</button><button data-view="status">连接与旁聊</button></nav>
+<div id="note" role="status" aria-live="polite"></div><section id="view"></section>
+<footer>仅本人使用 · 不显示微信原文或真实群名。统计可能不完整，改期和取消请核实。<div class="buttons"><button id="reset">重置演示</button><button id="refresh">刷新当前页</button></div></footer></main>
+<script>
+"use strict";
+// Only the native Muse host may replace these two adapters. No URLs, tokens or remote scripts.
+const DEMO=true;
+const seed=[
+ {ref:"deadbeef000000000001-1",room:"r1",topic:"report",hints:["今晚","23:59"],state:"pending"},
+ {ref:"deadbeef000000000002-1",room:"r2",topic:"seminar",hints:["下周三","下午","三点半"],state:"proposed",previous:"deadbeef000000000004-1"},
+ {ref:"deadbeef000000000003-1",room:"r1",topic:"assignment",hints:["今天"],state:"done"},
+ {ref:"deadbeef000000000004-1",room:"r2",topic:"seminar",hints:["周五"],state:"change_review"}
+];
+let rows=[],tab="today",busy=false,seq=0;
+async function callTool(name,p){
+ if(!DEMO)throw Error("No host");
+ if(name==="alpha.space"&&p.view==="status")return {online:true,gaps:1,unknown:1,partial:true,rotation:true,batches:23};
+ if(name==="alpha.space")return {items:rows.slice(0,p.view==="today"?3:4),missing_rooms:1,omitted:0,flags:{filtered:1},messages:p.view==="today"?28:134};
+ if(name==="alpha.mark"){
+  const row=rows.find(x=>x.ref===p.ref);if(!row)throw Error();
+  row.state=p.mode;return {ref:p.ref,state:p.mode};
+ }
+ throw Error();
+}
+const $=id=>document.getElementById(id);
+function node(parent,tag,txt,cls){const e=document.createElement(tag);if(cls)e.className=cls;if(txt!==undefined)e.textContent=txt;parent.append(e);return e}
+const topics={seminar:"组会",meeting:"会议",report:"报告",paper:"论文",assignment:"作业",exam:"考试",class:"课程",image:"图片待转写",file:"文件待核实",voice:"语音待转写",registration:"报名",defense:"答辩",interview:"面试"};
+const states={done:"已完成",cancelled:"已取消",ignored:"已忽略",pending:"待处理",open:"已重开",elapsed:"时间已过",proposed:"可能改期",review:"待核实",question:"仍在讨论",change_review:"有后续变更",done_review:"可能已完成",cancel_review:"可能取消",snooze:"稍后提醒"};
+const closed=s=>["done","cancelled","ignored"].includes(s);
+function line(box,name,value){const n=node(box,"div",undefined,"line");node(n,"span",name);node(n,"strong",value)}
+function status(data){
+ const box=node($("view"),"article");node(box,"h2","连接检查");
+ line(box,"Alpha 数据源",data.online?"在线":"离线");line(box,"待补查的会话",data.gaps);line(box,"回执不明的批次",data.unknown);
+ line(box,"微信实收","尚未核实");
+ const card=node($("view"),"article");node(card,"h2","Muse 旁聊");
+ line(card,"按上下文评估换聊",data.rotation?"已允许":"关闭");
+ line(card,"当前旁聊的摘要批次",data.batches);
+ node(card,"p","批次数不代表上下文占用百分比。由 Muse 判断是否混淆或遗漏，新旁聊不改变微信绑定。","sub");
+ node(card,"p","换聊、详细摘要和原文查询需在电脑单独授权。","sub")
+}
+async function mark(row,mode){
+ if(busy||!confirm("将这条事项标记为「"+states[mode]+"」？"+(DEMO?"仅改变模拟数据。":"请在电脑核对后确认。")))return;
+ busy=true;$("note").textContent="等待确认，尚未生效。";
+ try{const r=await callTool("alpha.mark",{ref:row.ref,mode});
+ if(r.ref!==row.ref||r.state!==mode)throw Error();
+ $("note").textContent=DEMO?"演示已更新，真实事项未改变。":"标记已确认。请刷新核对最新状态。";
+ row.state=r.state;draw(lastData);
+ }catch{$("note").textContent="结果未确认。请先核对再操作，不会自动重试。"}finally{busy=false}
+}
+let lastData;
+function draw(data){
+ $("view").replaceChildren();
+ if(tab==="status")return status(data);
+ if(!Array.isArray(data.items))throw Error();
+ const hero=node($("view"),"div",undefined,"hero");
+ node(hero,"small",tab==="today"?"今天 · 北京时间":"近七个自然日 · 北京时间");
+ node(hero,"strong","本页 "+data.items.filter(x=>!closed(x.state)).length+" 项待查看");
+ node(hero,"small","共 "+data.messages+" 条信号　·　另有 "+data.omitted+" 项未展开");
+ if(data.missing_rooms||data.omitted||Object.keys(data.flags||{}).length)node($("view"),"p","部分数据未覆盖，不能据此判断没有安排。","warn");
+ if(!data.items.length)node($("view"),"article","当前没有可显示的事项。");
+ for(const row of data.items){
+ const card=node($("view"),"article");const top=node(card,"div",undefined,"row");
+ node(top,"h2",topics[row.topic]||"其他事项");node(top,"span",states[row.state]||"请核实",closed(row.state)?"done":"warn");
+ node(card,"p",row.hints.join(" ")||"未确定时间");
+ if(row.at)node(card,"small","消息时间 "+new Date(row.at*1000).toLocaleString("zh-CN",{timeZone:"Asia/Shanghai"}));
+ const more=node(card,"details");node(more,"summary","来源 "+row.room+" · 查看依据");node(more,"p","本地事项编号 "+row.ref,"sub");
+ if(row.previous)node(more,"p","可能关联 "+row.previous+"，请核实后再更改日程。","sub");
+ if(!closed(row.state)){
+ const buttons=node(card,"div",undefined,"buttons");
+ for(const mode of ["done","ignored","cancelled"]){
+ const btn=node(buttons,"button",({done:"完成",ignored:"忽略",cancelled:"确认取消"})[mode],mode==="done"?"primary":"");
+ btn.onclick=()=>mark(row,mode)}
+ }
+ }
+}
+async function refresh(v){
+ if(busy)return;tab=v;const id=++seq;
+ document.querySelectorAll("[data-view]").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.view===tab)));
+ $("view").replaceChildren();$("note").textContent=DEMO?"虚构样本 · 不会向微信或电脑发送操作。":"等待电脑确认本次查看。";
+ try{const data=await callTool("alpha.space",{view:v});if(id!==seq)return;lastData=data;draw(data);if(!DEMO)$("note").textContent="本次已确认，不自动刷新。"}
+ catch{if(id===seq){$("view").replaceChildren();$("note").textContent="暂不可用。请检查设备和授权，未取得新数据。"}}
+}
+document.querySelectorAll("[data-view]").forEach(b=>b.onclick=()=>refresh(b.dataset.view));
+$("reset").hidden=!DEMO;
+$("reset").onclick=()=>{if(DEMO&&!busy){rows=JSON.parse(JSON.stringify(seed));refresh("today")}};
+$("refresh").onclick=()=>refresh(tab);
+if(!DEMO)$("badge").textContent="需本机确认";
+if(DEMO)rows=JSON.parse(JSON.stringify(seed));refresh(tab);
+</script></body></html>

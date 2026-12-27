@@ -1,0 +1,31 @@
+.rl{font:15px/1.55 system-ui,sans-serif;max-width:620px;min-height:100dvh;margin:auto;padding:calc(18px + env(safe-area-inset-top)) 16px calc(24px + env(safe-area-inset-bottom));color:#173f40;background:#f2f6f5;box-sizing:border-box;overflow-wrap:anywhere;color-scheme:light}
+.rl *{box-sizing:border-box}
+.rl header,.rl nav,.rl .row,.rl footer,.rl .lead{display:flex;align-items:center;justify-content:space-between;gap:7px;flex-wrap:wrap}
+.rl small{display:block;font-size:12px;color:#526970;margin:4px 0}
+.rl h1,.rl h2,.rl h3,.rl p{margin:0}
+.rl header small{letter-spacing:2px;color:#27736a;font-weight:700}
+.rl h1{font-size:27px}
+.rl h2{font-size:32px}
+.rl h3{font-size:18px}
+.rl p,.rl .proof{margin:8px 0;font-size:14px}
+.rl b{background:#dbf2eb;color:#185e50;border-radius:22px;padding:4px 10px;font-size:13px}
+.rl header b{background:#ffedc6;color:#7b4600}
+.rl button,.rl select{background:#e9f1ef;color:inherit;border:none;border-radius:11px;padding:10px 12px;min-height:42px;font:inherit;font-size:14px;cursor:pointer}
+.rl button:disabled{opacity:.52;cursor:default}
+.rl nav{margin:18px 0;background:white;padding:4px;border-radius:14px;gap:0}
+.rl nav button{flex:auto;background:transparent;padding:9px 6px}
+.rl button[aria-pressed=true],.rl .primary,.rl .lead{background:#145650;color:white}
+.rl section{background:white;border-radius:18px;padding:16px;margin:12px 0;box-shadow:0 2px 8px #10272906}
+.rl .lead small{color:#d3eee6}
+.rl .lead button{color:#144f48}
+.rl .buttons{margin-top:12px}
+.rl .buttons button{flex:1;padding:8px 4px}
+.rl .line{padding:9px 0;border-bottom:1px solid #edf2f0}
+.rl .line:last-child{border:0}
+.rl [role=status]{font-size:14px;margin:0 4px}
+.rl [role=alert]{color:#872910}
+.rl footer{margin:18px 0 12px}
+.rl footer select,.rl footer button{background:white}
+.rl .shade{position:fixed;inset:0;display:grid;place-items:center;background:#0c292c66;padding:18px;z-index:20}
+.rl .shade section{width:min(100%,390px);max-height:88dvh;overflow:auto;padding:22px}
+.rl .shade .row{margin-top:20px}

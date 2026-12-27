@@ -1,0 +1,4 @@
+{
+  "compilerOptions":{"strict":true,"skipLibCheck":true,"jsx":"react-jsx","module":"esnext","moduleResolution":"bundler","target":"ES2022","noEmit":true,"noUncheckedIndexedAccess":true},
+  "include":["host.d.ts","../server/src/**/*","../client/src/**/*"]
+}

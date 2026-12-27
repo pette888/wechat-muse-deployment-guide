@@ -1,0 +1,13 @@
+{
+  "pair_bumble.py": "4051ce26a3f9739c5f5296c978c49af14ddfe82a1d6d94b8a322c4d39c56c633",
+  "musegadget/ble_bumble.py": "9e00d8f4ccdbf82b33f82397b775d2dfa6a60897b4e7f6993f17cb51c126822a",
+  "musegadget/ble_framing.py": "68a131d92f2afd165bdccb3be1c1c552b96413d82405e283f22bcd17226b744a",
+  "musegadget/ble_setup.py": "64c321612b0057de2f1e80acae3da72875ff82ee3d08d32ca11ac54cc7d3bf69",
+  "musegadget/config.py": "3ef9262a48387fab3f02403c0461aacf78627674e1f3c467ab93266ce6e2c596",
+  "musegadget/identity.py": "86bfd3dcd0b35b5751324edfaf7f0713d292cc183fd2009ece39622981f43b39",
+  "musegadget/muse_api.py": "fe32a49dffe9a4942e9681c8bf22d8b7a5d206ca74867df08048b25fa6981e0e",
+  "musegadget/pairing.py": "8cc68eeb720316caea059b3ac6dabaabb9f1c8ec8ba7ace567e3b9041302f7ff",
+  "musegadget/server_hosts.py": "047b555c4bd73cf8a3baa3cd8120957c746c45f2ae14946df5ff5aa8be50ab2a",
+  "musegadget/tls.py": "04f602927f351caddaff13722df6e746e347b8635b8cb3d139b4ef836bd6d41e",
+  "musegadget/__init__.py": "4b20ceaca12727f1d868d15f1aa0d08d60916837e8a8487e3a4b677b1226870a"
+}

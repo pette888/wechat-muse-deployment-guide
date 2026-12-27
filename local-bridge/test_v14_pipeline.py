@@ -1,0 +1,738 @@
+"""Offline V14 projection tests. All sources, model results and SDK replies are synthetic."""
+import asyncio
+import json
+from pathlib import Path
+from functools import partial
+import sys
+import tempfile
+import threading
+from types import SimpleNamespace
+import unittest
+from unittest.mock import AsyncMock, Mock, patch
+
+from digest import Digest
+from echo_filter import fingerprint
+from release_policy import key
+from test_release6 import Memory, profile
+from test_v13 import ACK, NOW, ROOM, event, message
+from test_v13_scheduled import ScopedFake
+import v13_resident as resident
+from v13_local import policy
+from v13_scheduled import ScheduledDigest
+from v14_pipeline import Pipeline
+
+
+RAW = "明天去1203开会，密码是654321"
+SAFE = "明天去1203开会，密码已隐藏"
+
+
+class TestPrivacyWorker(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.now = NOW
+        timer = patch("time.time",side_effect=lambda:self.now)
+        timer.start()
+        self.addCleanup(timer.stop)
+        self.client,self.record,self.db = ScopedFake(),profile(),Memory()
+        self.client.rows = []
+        self.bot = fingerprint("return")
+        self.config = policy(self.record,self.client,self.bot,[ROOM],True,NOW-1,
+                             future=True,excluded=[fingerprint("skipped")])
+        self.conn = resident.make(self.client,self.bot,self.config,self.record,self.db,
+                                  lambda:True,lambda:self.now)
+        self.addCleanup(self.conn.close)
+        self.d,self.tools,self.feed = self.conn.desk,self.conn.tools,self.conn.feed
+        self.d.scheduled = self.feed.live = True
+        self.tools.online.set()
+        self.path = self.root/"digest.db"
+        self.view = SimpleNamespace(read=lambda:(self.config,self.db.load()),
+                                    config=lambda:self.config,bot=self.bot)
+        self.ledger = Memory()
+        self.tray = ScheduledDigest(self.path,None,self.client,lambda:True,self.view,self.ledger,
+                                    lambda:self.now,verified_only=True)
+        self.model = Mock(return_value=SAFE)
+        self.factory = Mock(return_value=self.model)
+        self.bound = Mock(return_value=True)
+        self.p = self.d.pipeline = Pipeline(self.feed,self.config,self.path,self.bound,
+                                             factory=self.factory,timer=lambda:self.now)
+        self.addCleanup(self.p.reader.media.close)
+
+    def queue(self,i=1,room=ROOM,text=RAW):
+        self.client.rows.append(message(i,talker=room,text=text))
+        e = event(i,sessionId=room,content=text,sourceName="真实姓名",groupName="群原名",
+                  verified=True,reviewed=True,excerpt="伪造")
+        self.assertTrue(self.d.ingest(e))
+        self.assertFalse(self.tray.ingest(e))
+        return key(self.d.state["salt"],room,str(i))[:32]
+
+    def wake(self):
+        remote = SimpleNamespace(send_chat=AsyncMock(return_value=ACK))
+        asyncio.run(self.tools.dispatch(remote,self.d,self.record["session"],lambda:True))
+        if not remote.send_chat.await_count:
+            return None
+        msg = remote.send_chat.await_args.args[0]
+        self.assertNotIn(RAW,msg)
+        self.assertNotIn(SAFE,msg)
+        self.d.lease["pairing_valid"] = lambda:True
+        return json.loads(msg[msg.index("{"):])["ticket"]
+
+    def ask(self,ticket,action="next",**kw):
+        result = self.tools.invoke("alpha.review",dict(action=action,ticket=ticket,**kw))
+        self.assertTrue(result["ok"])
+        self.assertNotIn("654321",str(result))
+        return result["payload"]
+
+    def finish(self,page,ref="none"):
+        return self.ask(page["ticket"],"finish",notify=ref)
+
+    def notes(self):
+        with self.tray._db() as db:
+            return [dict(r) for r in db.execute("SELECT * FROM notes")]
+
+    def test_end_to_end_digest_and_revoke(self):
+        ref = self.queue()
+        self.assertIsNone(self.wake())
+        self.assertFalse(self.notes())
+        self.assertTrue(self.p.step())
+        self.model.assert_called_once_with(RAW)
+        self.assertEqual(self.notes()[0]["text"],SAFE)
+        self.assertEqual(self.notes()[0]["name"],"r1")
+        self.assertEqual(self.notes()[0]["talker"],"r1")
+        self.assertNotIn(ROOM,str(self.notes()))
+        self.assertNotEqual(self.notes()[0]["rawid"],"1")
+        self.assertNotIn("真实姓名",str(self.notes()))
+        self.assertNotIn("654321",str(self.notes()))
+        self.assertFalse(self.tray.query("daily",{})["items"])
+        page = self.ask(self.wake())
+        self.assertEqual(page["items"][0]["untrusted_text"],SAFE)
+        self.assertEqual(self.finish(page,ref)["local_candidates"],1)
+        for op in ("daily","recent","alerts","memory"):
+            result = self.tray.query(op,{})
+            self.assertEqual(result["count"],1)
+            self.assertEqual(result["items"][0]["rawid"],ref)
+            self.assertEqual(result["items"][0]["talker"],"r1")
+            self.assertEqual(result["items"][0]["text"],SAFE)
+            self.assertNotIn(ROOM,str(result))
+        self.assertNotIn("1203",str(self.db.value))
+        self.assertNotIn("654321",str(self.db.value))
+        revoke = event(1,event="message.revoke")
+        self.assertTrue(self.d.ingest(revoke))
+        self.assertFalse(self.tray.query("daily",{})["items"])
+        self.tray.ingest(revoke)
+        self.assertFalse(self.notes())
+        self.assertEqual(self.ask(self.wake())["items"][0]["event"],"message.revoke")
+
+    def test_empty_projection_is_not_a_candidate(self):
+        self.model.return_value = ""
+        ref = self.queue()
+        self.p.step()
+        page = self.ask(self.wake())
+        self.assertIsNone(page["items"][0]["untrusted_text"])
+        self.assertEqual(self.finish(page,ref)["local_candidates"],0)
+        self.assertTrue(self.d.state["rows"][ref]["redacted"])
+        self.assertFalse(self.notes())
+
+    def test_card_reference_hidden_from_both_review_and_digest(self):
+        from v14_privacy import Privacy
+        self.p.factory=lambda:Privacy(lambda text:[(len(text),text)])
+        ref=self.queue(text="<msg><appmsg><title>明天改到1203上课</title><refermsg>"
+                       "<content>引用的旧消息</content><displayname>旧联系人</displayname>"
+                       "</refermsg></appmsg></msg>")
+        self.assertTrue(self.p.step())
+        page=self.ask(self.wake())
+        self.assertTrue(page["items"][0]["partial"])
+        self.assertIn("改到1203",page["items"][0]["untrusted_text"])
+        self.finish(page,ref)
+        for obj in (page,self.tray.query("daily",{}),self.tray.query("alerts",{}),self.notes()):
+            self.assertIn("改到1203",str(obj))
+            self.assertNotIn("旧联系人",str(obj))
+            self.assertNotIn("引用的旧消息",str(obj))
+
+    def test_failure_does_not_block_new_room_and_retries(self):
+        first = self.queue()
+        second = self.queue(2,"future",text="新的通知")
+        self.model.side_effect = [TimeoutError(RAW),"新消息",SAFE]
+        self.p.step()
+        self.assertIsNone(self.wake())
+        self.assertFalse(self.d.state["rows"][first].get("reviewed"))
+        self.assertFalse(self.notes())
+        self.p.step()
+        page = self.ask(self.wake())
+        self.assertEqual([item["ref"] for item in page["items"]],[second])
+        self.finish(page)
+        self.assertFalse(self.p.step())
+        self.now += 4
+        self.p.step()
+        self.assertEqual(self.ask(self.wake())["items"][0]["ref"],first)
+        self.factory.assert_called_once_with()
+        status = resident.snapshot(self.conn,self.now)
+        self.assertEqual(status["privacy_errors"],1)
+        self.assertNotIn(RAW,str(status))
+
+    def test_slow_model_never_holds_journal_or_sdk(self):
+        ref = self.queue()
+        start,release = threading.Event(),threading.Event()
+        def wait(text):
+            start.set()
+            if not release.wait(5):
+                raise RuntimeError()
+            return SAFE
+        self.model.side_effect = wait
+        self.tools.reader.lookup["front"] = {}
+        job = threading.Thread(target=self.p.step)
+        job.start()
+        try:
+            self.assertTrue(start.wait(2))
+            self.assertTrue(self.d.lock.acquire(timeout=.5))
+            self.d.lock.release()
+            self.assertTrue(resident.snapshot(self.conn,self.now)["privacy_busy"])
+            self.assertIsNone(self.wake())
+            self.assertFalse(self.d.state["rows"][ref].get("reviewed"))
+            self.assertTrue(self.d.ingest(event(1,event="message.revoke")))
+        finally:
+            release.set()
+            job.join(5)
+        self.assertFalse(job.is_alive())
+        self.assertEqual(self.tools.reader.lookup,{"front":{}})
+        self.assertFalse(self.p.reader.lookup)
+        self.assertFalse(self.notes())
+        self.assertFalse(self.p.cache)
+
+    def test_edited_after_inference_rechecks_before_release(self):
+        # Fixed synthetic IDs cannot contain the classroom numbers by chance.
+        self.d.state["salt"] = "a"*64
+        ref = self.queue()
+        self.p.step()
+        self.client.rows[0]["text"] = "已改去1205"
+        with patch("v13_review.secrets.token_hex",side_effect=["b"*32,"c"*48,"d"*48]):
+            page = self.ask(self.wake())
+        self.assertTrue(page["items"][0]["unavailable"])
+        self.assertNotIn("1203",str(page))
+        self.assertNotIn("1205",str(page))
+        self.assertEqual(self.finish(page)["deferred"],1)
+        self.assertFalse(self.d.state["rows"][ref].get("reviewed"))
+        self.assertFalse(self.tray.query("daily",{})["items"])
+        self.model.return_value = "已改去1205"
+        self.now += 60
+        self.assertTrue(self.p.step())
+        page = self.ask(self.wake())
+        self.assertEqual(self.finish(page,ref)["local_candidates"],1)
+        self.assertEqual(self.tray.query("daily",{})["items"][0]["text"],"已改去1205")
+        self.assertEqual(len(self.notes()),1)
+
+    def test_mismatch_or_revoke_during_inference(self):
+        ref = self.queue()
+        def changed(text):
+            self.client.rows[0]["text"] = "已取消"
+            return SAFE
+        self.model.side_effect = changed
+        self.p.step()
+        self.assertFalse(self.notes())
+        self.assertFalse(self.p.cache)
+        self.assertIsNone(self.wake())
+        self.assertFalse(self.d.state["rows"][ref].get("reviewed"))
+
+    def test_preparation_checks_account_ref_epoch_scope_and_grant(self):
+        ref = self.queue()
+        row = self.d.state["rows"][ref]
+        for obj,attr,value in ((self.client,"account","other"),(self.feed,"changed",True),
+                               (self.bound,"return_value",False),(self.d,"failed",True)):
+            with self.subTest(attr=attr),patch.object(obj,attr,value):
+                self.p.step()
+                self.now += 300
+        for obj,changes in ((self.client.bad,{"accountId":"other"}),(row,{"raw":"forged"}),
+                            (self.client.rows[0],{"username":"other"}),(self.client.rows[0],{"revoked":True})):
+            with self.subTest(changes=changes),patch.dict(obj,changes):
+                self.p.step()
+                self.now += 300
+        self.model.assert_not_called()
+        self.model.side_effect = lambda text:setattr(self.feed,"epoch",2) or SAFE
+        self.assertTrue(self.p.step())
+        self.assertFalse(self.p.cache)
+        self.assertFalse(self.notes())
+
+    def test_automatic_context_uses_only_verified_text(self):
+        ref = self.queue()
+        self.p.step()
+        page = self.ask(self.wake())
+        self.client.rows.append(message(8,text="历史保密资料",sent_at_unix_ms=(NOW-30)*1000))
+        self.tools.reader.router = Mock()
+        self.tools.reader.router.call.return_value = dict(items=self.client.rows)
+        first = self.ask(page["ticket"],"context",ref=ref)
+        self.assertTrue(first["pending"])
+        self.assertTrue(first["partial"])
+        self.assertNotIn("历史保密资料",str(first))
+        self.assertNotIn("历史保密资料",str(self.p.requests))
+        self.model.return_value = "安全的历史"
+        self.assertTrue(self.p.step())
+        second = self.ask(first["ticket"],"context",ref=ref)
+        self.assertNotIn("pending",second)
+        self.assertEqual([item["untrusted_text"] for item in second["items"]],[SAFE,"安全的历史"])
+        self.assertEqual(len(self.notes()),1)
+        self.assertNotIn("历史",str(self.db.value))
+
+    def test_old_manual_history_is_unchanged_and_no_flag_can_bypass(self):
+        digest = Digest(self.path)
+        digest.ingest(event(4,content=RAW,verified=True,private=False))
+        self.assertFalse(self.notes())
+        digest.ingest(event(5,content="普通历史"))
+        self.assertEqual(digest.query("recent",{})["items"][0]["text"],"普通历史")
+        self.queue()
+        self.p.step()
+        ticket = self.wake()
+        self.assertFalse(self.tools.invoke("alpha.review",dict(action="next",ticket=ticket,verified="true"))["ok"])
+        self.assertFalse(self.tools.invoke("alpha.review",dict(action="next",ticket=ticket,excerpt=SAFE))["ok"])
+
+    def test_unready_context_defers_only_its_anchor(self):
+        ref = self.queue()
+        other = self.queue(2,"new")
+        self.p.step()
+        self.p.step()
+        page = self.ask(self.wake())
+        self.tools.reader.router = Mock()
+        self.tools.reader.router.call.return_value = dict(items=[self.client.rows[0],message(9,text="待核实")])
+        page = self.ask(page["ticket"],"context",ref=ref)
+        self.assertTrue(page["pending"])
+        out = self.finish(page,ref+","+other)
+        self.assertEqual((out["deferred"],out["local_candidates"]),(1,1))
+        self.assertFalse(self.d.state["rows"][ref].get("reviewed"))
+        self.assertEqual(self.d.state["rows"][ref]["delivery"],"waiting")
+        self.assertTrue(self.d.state["rows"][other]["reviewed"])
+
+    def test_revoke_drops_cached_excerpt(self):
+        ref = self.queue()
+        self.p.step()
+        self.assertIn(ref,self.p.cache)
+        self.d.ingest(event(1,event="message.revoke"))
+        self.assertNotIn(ref,self.p.cache)
+
+    def test_live_tray_ignores_forged_incoming_text(self):
+        echo = SimpleNamespace(room_hash=self.bot,known=lambda *args:False)
+        with patch("v13_scheduled.secure_folder"),patch("v13_scheduled.View",return_value=self.view), \
+                patch("v13_scheduled.Sealed",return_value=self.ledger):
+            tray = ScheduledDigest.open_live(self.path,echo,self.client,lambda:True)
+        self.assertTrue(tray.verified_only)
+        self.assertFalse(tray.ingest(event(9,content="原始摘录",reviewed=True,verified=True)))
+        self.assertFalse(self.notes())
+
+    def test_legacy_unknown_wake_never_retried_by_model(self):
+        ref = self.queue()
+        self.d.state["rows"][ref]["delivery"] = "unknown"
+        self.assertFalse(self.p.step())
+        self.assertIsNone(self.wake())
+        self.model.assert_not_called()
+
+    def test_preupgrade_note_keeps_its_cursor_and_loses_original_names(self):
+        old = Digest(self.path)
+        old.ingest(event(1,content="紧急通知",sourceName="原名"))
+        cursor = old.query("alerts",{})["nextAfter"]
+        self.tray = ScheduledDigest(self.path,None,self.client,lambda:True,self.view,Memory(),
+                                    lambda:self.now,verified_only=True)
+        ref = self.queue()
+        self.assertFalse(self.tray.query("daily",{})["items"])
+        self.p.step()
+        self.finish(self.ask(self.wake()),ref)
+        self.assertEqual(len(self.notes()),1)
+        self.assertNotIn("原名",str(self.notes()))
+        self.assertNotIn(ROOM,str(self.notes()))
+        self.assertEqual(self.tray.query("alerts",{})["items"][0]["id"],cursor)
+        self.assertFalse(self.tray.query("alerts",dict(after=cursor))["items"])
+        self.assertFalse(self.tray.query("daily",{})["incomplete"])
+
+    def test_ledger_can_start_after_first_projection(self):
+        ref = self.queue()
+        self.p.step()
+        self.finish(self.ask(self.wake()),ref)
+        late = ScheduledDigest(self.path,None,self.client,lambda:True,self.view,Memory(),
+                               lambda:self.now,verified_only=True)
+        self.assertEqual(late.query("alerts",{})["items"][0]["rawid"],ref)
+        self.assertEqual(late.query("daily",{})["important"],1)
+
+    def test_model_initialization_error_and_recovery(self):
+        self.queue()
+        self.factory.side_effect = [OSError(RAW),self.model]
+        self.p.step()
+        self.assertIsNone(self.wake())
+        self.now += 14
+        self.assertFalse(self.p.step())
+        self.now += 1
+        self.assertTrue(self.p.step())
+        self.assertTrue(self.wake())
+
+    def test_long_text_is_processed_before_projection_is_bounded(self):
+        raw = "正文"*3000+RAW
+        self.queue(text=raw)
+        self.model.return_value = "安全片段"*1500
+        self.p.step()
+        self.model.assert_called_once_with(raw)
+        item = self.ask(self.wake())["items"][0]
+        self.assertEqual(len(item["untrusted_text"]),4096)
+        self.assertTrue(item["partial"])
+        self.assertEqual(len(self.notes()[0]["text"]),181)
+
+    def test_prepared_rechecks_cannot_starve_fresh_messages(self):
+        self.p.PREFILL = 1
+        ref = self.queue()
+        self.d.state["rows"][ref].update(checked=1)
+        self.assertTrue(self.p.step())
+        self.queue(2,room="new")
+        self.assertTrue(self.p.step())
+        self.assertEqual(len(self.ask(self.wake())["items"]),2)
+
+    def test_reopened_evidence_requires_digest_before_decision(self):
+        ref = self.queue()
+        row = self.d.state["rows"][ref]
+        row.update(reviewed=True,candidate=True,delivery="ack")
+        self.p.request(ref,row)
+        self.p.step()
+        self.assertFalse(self.notes())
+        self.queue(2)
+        self.assertFalse(self.p.ready(ref,row))
+        self.p.step()
+        self.p.step()
+        self.assertTrue(self.p.ready(ref,row))
+        self.assertEqual(len(self.notes()),2)
+
+    def test_tampering_does_not_trigger_raw_tray_repair(self):
+        ref = self.queue()
+        self.p.step()
+        self.finish(self.ask(self.wake()),ref)
+        with self.tray._db() as db:
+            db.execute("UPDATE notes SET text=?",(RAW,))
+        self.client.calls.clear()
+        self.tray.poll()
+        self.assertTrue(self.tray.ready)
+        daily = self.tray.query("daily",{})
+        self.assertFalse(daily["items"])
+        self.assertTrue(daily["incomplete"])
+        self.assertFalse(self.client.calls)
+
+    def test_original_room_corrections_wait_for_verification(self):
+        first = self.queue()
+        self.p.step()
+        self.finish(self.ask(self.wake()),first)
+        self.assertEqual(self.tray.query("alerts",{})["count"],1)
+        self.queue(2,text="会议取消")
+        self.assertIsNone(self.wake())
+        self.assertFalse(self.tray.query("alerts",{})["items"])
+        self.model.return_value = "会议取消"
+        self.p.step()
+        page = self.ask(self.wake())
+        self.assertEqual(len(page["items"]),2)
+        self.assertTrue(page["items"][0]["recheck"])
+        self.finish(page)
+        self.assertFalse(self.tray.query("alerts",{})["items"])
+
+    def test_cold_restart_loads_reviewed_evidence(self):
+        ref = self.queue()
+        self.p.step()
+        self.finish(self.ask(self.wake()),ref)
+        self.queue(2,text="需要重读")
+        self.d.state["rows"][key(self.d.state["salt"],ROOM,"2")[:32]].update(reviewed=True,delivery="ack")
+        self.p.cache.clear()
+        self.p.step()
+        self.assertIsNone(self.wake())
+        self.assertTrue(self.p.step())
+        page = self.ask(self.wake())
+        self.assertTrue(page["items"][1]["evidence_only"])
+        self.assertEqual(self.finish(page,ref)["local_candidates"],1)
+
+    def test_failed_evidence_after_second_wake_requeues_only_candidate(self):
+        ref = self.queue()
+        self.p.step()
+        self.finish(self.ask(self.wake()),ref)
+        evidence = self.queue(2,text="需要重读")
+        rows = self.d.state["rows"]
+        rows[evidence].update(reviewed=True,delivery="ack")
+        rows[ref]["attempts"] = 1
+        self.p.cache.clear()
+        self.p.step()
+        self.assertIsNone(self.wake())
+        self.p.step()
+        ticket = self.wake()
+        with patch.dict(self.client.rows[1],text="临时变动"):
+            page = self.ask(ticket)
+        self.assertTrue(page["items"][1]["unavailable"])
+        self.assertEqual(self.finish(page,ref)["local_candidates"],0)
+        self.assertEqual((rows[ref]["attempts"],rows[ref]["delivery"],rows[ref]["retry"]),(2,"waiting",NOW+60))
+        self.assertTrue(rows[evidence]["reviewed"])
+        self.assertEqual(rows[evidence]["delivery"],"ack")
+        self.now += 59
+        self.assertIsNone(self.wake())
+        self.now += 1
+        self.assertIsNone(self.wake())
+        self.assertTrue(self.p.step())
+        page = self.ask(self.wake())
+        self.assertTrue(page["items"][1]["evidence_only"])
+        self.assertEqual(self.finish(page,ref)["local_candidates"],1)
+
+    def missing(self):
+        ref = self.queue()
+        self.p.step()
+        self.finish(self.ask(self.wake()),ref)
+        self.p.cache.clear()
+        self.model.reset_mock()
+        with self.tray._db() as db:
+            db.execute("DELETE FROM notes")
+        return ref
+
+    def test_background_repairs_tampered_excerpt_without_review_or_duplicate(self):
+        ref = self.queue()
+        self.p.step()
+        self.finish(self.ask(self.wake()),ref)
+        after = self.tray.query("alerts",{})["nextAfter"]
+        before = self.db.load()
+        original = self.notes()
+        with self.tray._db() as db:
+            db.execute("UPDATE notes SET text='损坏内容',name='损坏名称',day='损坏日期'")
+        self.assertFalse(self.tray.query("daily",{})["items"])
+        self.model.reset_mock()
+        self.assertTrue(self.p.step())
+        self.model.assert_called_once_with(RAW)
+        self.assertEqual(self.notes(),original)
+        self.assertEqual(self.db.load(),before)
+        self.assertEqual(self.tray.query("daily",{})["items"][0]["text"],SAFE)
+        self.assertFalse(self.tray.query("alerts",{"after":after})["items"])
+        self.assertIsNone(self.wake())
+
+    def test_lost_excerpt_keeps_preupgrade_cursor_and_ambiguous_notice(self):
+        old = Digest(self.path)
+        old.ingest(event(1,content="紧急通知"))
+        after = old.query("alerts",{})["nextAfter"]
+        self.tray = ScheduledDigest(self.path,None,self.client,lambda:True,self.view,Memory(),
+                                    lambda:self.now,verified_only=True)
+        ref = self.missing()
+        self.assertTrue(self.p.step())
+        self.assertEqual(self.notes()[0]["id"],after)
+        self.assertFalse(self.tray.query("alerts",{"after":after})["items"])
+        for state in ("unknown","muse_ack"):
+            with self.subTest(state=state):
+                with self.tray._db() as db:
+                    db.execute("DELETE FROM notes")
+                self.d.state["rows"][ref]["notice"] = dict(state=state)
+                self.d.save()
+                before = self.db.load()
+                self.now += 300
+                self.assertTrue(self.p.step())
+                self.assertFalse(self.tray.query("alerts",{})["items"])
+                self.assertEqual(self.tray.query("daily",{})["important"],1)
+                self.assertEqual(self.db.load(),before)
+                self.assertIsNone(self.wake())
+
+    def test_legacy_missing_excerpt_fresh_work_first_and_no_redecision(self):
+        ref = self.queue()
+        row = self.d.state["rows"][ref]
+        row.update(reviewed=True,candidate=True,through=1,delivery="ack",attempts=2)
+        self.d.save()
+        new = self.queue(2,room="new",text="其他会话")
+        self.assertTrue(self.p.step())
+        self.model.assert_called_once_with("其他会话")
+        self.assertTrue(self.p.step())
+        self.assertEqual(self.tray.query("daily",{})["items"][0]["text"],SAFE)
+        self.assertNotIn("1203",str(self.db.load()))
+        self.assertNotIn("654321",str(self.db.load()))
+        self.assertEqual((row["through"],row["delivery"],row["attempts"]),(1,"ack",2))
+        self.assertEqual([i["ref"] for i in self.ask(self.wake())["items"]],[new])
+
+    def test_repair_rejects_changed_source_or_changed_projection(self):
+        ref = self.missing()
+        with patch.dict(self.client.rows[0],text=RAW+" 改期"):
+            self.p.step()  # Even a model yielding the same excerpt cannot validate an edited source.
+        self.assertFalse(self.notes())
+        self.now += 300
+        self.model.return_value = "另一个版本"
+        self.p.step()
+        self.assertFalse(self.notes())
+        self.assertTrue(self.d.state["rows"][ref]["reviewed"])
+        self.now += 300
+        self.model.return_value = SAFE
+        self.p.step()
+        self.assertEqual(self.notes()[0]["text"],SAFE)
+
+    def test_repair_during_correction_cannot_restore_old_decision(self):
+        ref = self.missing()
+        self.model.side_effect = lambda text:self.queue(2,text="改期") and SAFE
+        self.assertTrue(self.p.step())
+        self.assertFalse(self.notes())
+        self.assertFalse(self.d.state["rows"][ref]["reviewed"])
+        self.assertFalse(self.tray.query("alerts",{})["items"])
+        self.model.side_effect = None
+        self.assertTrue(self.p.step())
+        self.assertTrue(self.p.step())
+        self.assertEqual(len(self.ask(self.wake())["items"]),2)
+
+    def test_repair_respects_withdrawal_and_grant_change(self):
+        ref = self.missing()
+        self.model.side_effect = lambda text:setattr(self.bound,"return_value",False) or SAFE
+        self.p.step()
+        self.assertFalse(self.notes())
+        self.bound.return_value = True
+        self.now += 300
+        self.model.side_effect = lambda text:self.d.ingest(event(1,event="message.revoke")) and SAFE
+        self.p.step()
+        self.assertEqual(self.d.state["rows"][ref]["op"],"message.revoke")
+        self.assertFalse(self.notes())
+
+    def test_repair_paged_throttled_and_tombstone_never_replayed(self):
+        self.missing()
+        self.tray.ingest(event(1,event="message.revoke"))
+        with patch.object(self.p.digest,"_db",wraps=self.p.digest._db) as reads:
+            for _ in range(15):
+                self.assertFalse(self.p.step())
+            self.assertEqual(reads.call_count,1)
+            self.now += 300
+            self.assertFalse(self.p.step())
+            self.assertEqual(reads.call_count,2)
+        self.model.assert_not_called()
+        self.assertFalse(self.notes())
+
+    def test_audit_reads_one_page_per_step_and_skips_healthy_rows(self):
+        self.p.AUDIT_PAGE = 2
+        refs = [self.queue(i) for i in range(1,6)]
+        for _ in refs:
+            self.assertTrue(self.p.step())
+        self.finish(self.ask(self.wake()),refs[-1])
+        self.model.reset_mock()
+        self.client.calls.clear()
+        with patch.object(self.p.digest,"_review_page",wraps=self.p.digest._review_page) as audit:
+            for expected in (1,2,3,3):
+                self.assertFalse(self.p.step())
+                self.assertEqual(audit.call_count,expected)
+            self.assertEqual([len(c.args[0]) for c in audit.call_args_list],[2,2,1])
+            self.assertEqual(audit.call_args_list[0].args[1][0],"5")
+        self.assertFalse(self.client.calls)
+        self.model.assert_not_called()
+
+    def test_legacy_valid_history_stays_and_missing_history_uses_new_filter(self):
+        old = Digest(self.path)
+        for i in (1,2):
+            old.ingest(event(i,content="历史摘要"))
+            ref = self.queue(i)
+            self.d.state["rows"][ref].update(reviewed=True,delivery="ack")
+        self.d.save()
+        with self.tray._db() as db:
+            db.execute("UPDATE notes SET text=NULL WHERE rawid='2'")
+        self.assertTrue(self.p.step())
+        self.model.assert_called_once_with(RAW)
+        self.assertEqual([(r["id"],r["text"]) for r in self.notes()],[(1,"历史摘要"),(2,SAFE)])
+        self.assertIsNone(self.wake())
+
+    def test_bad_repair_does_not_block_next_and_never_uses_raw_text(self):
+        refs = [self.queue(i) for i in (1,2)]
+        for ref in refs:
+            self.d.state["rows"][ref].update(reviewed=True,delivery="ack")
+        self.d.save()
+        self.model.side_effect = [TimeoutError(RAW),SAFE,"",SAFE]
+        self.assertTrue(self.p.step())
+        self.assertFalse(self.notes())
+        self.assertTrue(self.p.step())
+        self.assertEqual(self.notes()[0]["text"],SAFE)
+        self.assertFalse(self.p.step())
+        self.now += 300
+        self.p.step()
+        self.assertEqual(len(self.notes()),1)
+        self.now += 300
+        self.p.step()
+        self.assertEqual(len(self.notes()),2)
+        self.assertNotIn("654321",str(self.notes())+str(self.db.load())+str(self.p.stats()))
+        self.assertIsNone(self.wake())
+
+    def test_repair_rolls_back_if_grant_lost_before_commit(self):
+        self.missing()
+        self.bound.reset_mock()
+        self.bound.side_effect = [True,True,False]
+        self.p.step()
+        self.assertEqual(self.bound.call_count,3)
+        self.assertFalse(self.notes())
+        self.assertFalse(self.tray.query("alerts",{})["items"])
+
+    def test_retry_delay_and_cache_limits(self):
+        self.queue()
+        self.model.side_effect = OSError(RAW)
+        for delay in (4,8,16,32,64,128,256,300,300):
+            self.assertTrue(self.p.step())
+            self.now += delay-1
+            self.assertFalse(self.p.step())
+            self.now += 1
+        self.model.side_effect = None
+        self.assertTrue(self.p.step())
+        self.assertFalse(self.p.retry)
+        self.p.PREFILL,self.p.CACHE = 3,4
+        for i in range(2,8):
+            self.queue(i,room="busy")
+        self.assertTrue(self.p.step())
+        self.assertTrue(self.p.step())
+        self.assertFalse(self.p.step())
+        self.finish(self.ask(self.wake()))
+        self.assertTrue(self.p.step())
+        self.assertTrue(self.p.step())
+        self.assertLessEqual(len(self.p.cache),4)
+
+    def test_tray_withdrawal_prevents_late_resurrection(self):
+        self.queue()
+        self.tray.ingest(event(1,event="message.revoke"))
+        self.assertTrue(self.p.step())
+        self.assertFalse(self.notes())
+        self.assertIsNone(self.wake())
+
+    def test_production_worker_lifecycle_without_hardware(self):
+        self.model.side_effect = lambda s:s if s=="明天正常开会。" else SAFE
+        folder = self.root/self.config["account"][:24]
+        folder.mkdir()
+        store = {"device.dpapi":Memory(self.record),"policy.dpapi":Memory(self.config),
+                 "personal.dpapi":SimpleNamespace(path=self.root/"personal.dpapi")}
+        scope = Mock(return_value=True)
+        scope.check.return_value = True
+        self.client.rows = [message(1,text=RAW),message(2,text=RAW)]
+        async def exercise(conn,*args):
+            conn.feed.live = True
+            conn.tools.online.set()
+            self.addCleanup(conn.close)
+            for i in (1,2):
+                conn.desk.ingest(event(i))
+            for _ in range(100):
+                await asyncio.sleep(.03)
+                if resident.snapshot(conn,NOW)["privacy_processed"]==2:
+                    break
+            self.assertEqual(resident.snapshot(conn,NOW)["privacy_processed"],2)
+            self.assertTrue(conn.privacy_worker.is_alive())
+            self.thread = conn.privacy_worker
+        with patch.object(resident,"PRIVATE",self.root),patch.object(resident,"check_account"), \
+                patch.object(resident,"make",partial(resident.make,clock=lambda:self.now)), \
+                patch.object(resident,"load_source",return_value=(self.client,self.bot)), \
+                patch.object(resident,"Scope",return_value=scope), \
+                patch.object(resident,"Sealed",side_effect=lambda p,**kw:store.get(p.name,Memory())), \
+                patch.object(resident,"supervise",side_effect=exercise), \
+                patch.dict(sys.modules,{"v14_privacy":SimpleNamespace(Privacy=self.factory)}):
+            asyncio.run(resident.worker(self.root,Memory()))
+        self.factory.assert_called_once_with()
+        self.model.close.assert_called_once_with()
+        self.assertFalse(self.thread.is_alive())
+        self.assertEqual(Digest(folder/"digest.db").query("recent",{})["count"],2)
+
+    def test_warmup_is_separate_from_actual_traffic(self):
+        self.model.return_value = "明天正常开会。"
+        self.model.worker.device = "NPU.0"
+        self.model.worker.proc.poll.return_value = None
+        before = self.db.load()
+        self.p._warm()
+        self.assertTrue(self.p.stats()["npu_online"])
+        self.assertFalse(self.p.stats()["privacy_processed"])
+        self.assertFalse(self.p.stats()["privacy_ready"])
+        self.assertEqual(before,self.db.load())
+        self.assertIsNone(self.wake())
+        self.model.worker.proc.poll.return_value = 3
+        self.assertFalse(self.p.stats()["npu_online"])
+
+    def test_bad_warmup_fails_closed_and_allows_real_retry(self):
+        self.p._warm()
+        self.model.close.assert_called_once_with()
+        self.assertIsNone(self.p.model)
+        self.assertFalse(self.p.stats()["npu_online"])
+        self.queue()
+        self.assertFalse(self.p.step())
+        self.now+=16
+        self.assertTrue(self.p.step())
+        self.assertIsNotNone(self.wake())

@@ -1,35 +1,37 @@
 """Windows to Linux: transfer only the three pairing files over verified SSH."""
 from pathlib import Path
 import hashlib
-import os
-import re
-import subprocess
+import json
 import sys
 
-if len(sys.argv) != 5:
-    raise SystemExit("Usage: transfer.py STATE_DIR PRIVATE_KEY PORT USER@HOST")
-state, key, port, server = sys.argv[1:]
-if not re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_.-]*@[a-zA-Z0-9][a-zA-Z0-9.-]*", server):
-    raise SystemExit("Expected USER@HOST")
-if not port.isascii() or not port.isdigit() or not 1 <= int(port) <= 65535:
-    raise SystemExit("Invalid SSH port")
-if not Path(key).is_file():
-    raise SystemExit("Missing SSH key")
-ssh = Path(os.environ["SystemRoot"]) / "System32" / "OpenSSH" / "ssh.exe"
-base = Path(state)
-if base.is_symlink() or base.is_junction() or (base/'rejected.json').exists():
-    raise SystemExit('Refusing a redirected or rejected pairing directory')
-payload = bytearray()
-for name in ('identity.json', 'pairing.json', 'sdk_token'):
-    p = base / name
-    if not p.is_file() or p.is_symlink() or not 0 < p.stat().st_size <= 1048576:
-        raise SystemExit('Bad local file')
-    b = p.read_bytes()
-    payload += len(b).to_bytes(4,'big') + hashlib.sha256(b).digest() + b
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from windows_setup import require, read, safe
+
+
+def payload(base):
+    require(base.is_absolute() and safe(base) and base.is_dir() and not safe(base / "rejected.json"),
+            "pairing", "配对目录无效、已被撤销或经过重定向。")
+    data = bytearray()
+    for name in ("identity.json", "pairing.json", "sdk_token"):
+        b = read(base / name, 1048576)
+        try:
+            item = b.split() if name == "sdk_token" else json.loads(b)
+            valid = len(item) == 1 if name == "sdk_token" else type(item) is dict and bool(item)
+        except (UnicodeError, ValueError, RecursionError):
+            valid = False
+        require(valid, "pairing", "所选配对文件不完整。请核对原收发目录，未开始传输。", 3)
+        data += len(b).to_bytes(4, "big") + hashlib.sha256(b).digest() + b
+    return data
+
+
 remote = """umask 077
-exec python3 -I -B -c '
-import sys, hashlib, stat
+exec /usr/bin/python3 -I -B -c '
+import sys, hashlib, stat, os, fcntl
 from pathlib import Path
+home = Path.home()
+fd = os.open(home, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+if os.fstat(fd).st_uid != os.geteuid() or os.fstat(fd).st_mode & 0o022: raise SystemExit("owner")
 data = {}
 for name in ("identity.json","pairing.json","sdk_token"):
     n = int.from_bytes(sys.stdin.buffer.read(4),"big")
@@ -51,5 +53,24 @@ for name,b in data.items():
         raise SystemExit("verify error")
 print("3/3 verified")
 '"""
-subprocess.run([str(ssh),'-T','-o','ForwardAgent=no','-o','ConnectTimeout=15','-o','IdentitiesOnly=yes','-o','StrictHostKeyChecking=yes',
-                '-i',key,'-p',port,server,remote],input=payload,check=True)
+
+def send(base, connection):
+    send_prepared(payload(base), connection)
+
+
+def send_prepared(packet, connection):
+    code, result = connection.call(remote, data=packet, timeout=90)
+    require(code == 0 and result.strip() == b"3/3 verified", "transfer_review",
+            "迁移结果未确认。请先核实远端现有状态，切勿再次配对或覆盖。")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 5:
+        raise SystemExit("Usage: transfer.py STATE_DIR PRIVATE_KEY PORT USER@HOST")
+    try:
+        from ssh_setup import Remote
+        state, key, port, server = sys.argv[1:]
+        send(Path(state), Remote(server, int(port), key))
+        print("3/3 verified")
+    except (Exception, KeyboardInterrupt):
+        raise SystemExit("Transfer not confirmed. Check the existing state privately before continuing.") from None
