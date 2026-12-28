@@ -1,4 +1,4 @@
-"""Synthetic V5 wire calls and local reviewed context. No live client or NPU."""
+"""Synthetic V5 wire calls and local reviewed context. No live client or gateway."""
 from datetime import datetime
 import json
 import os

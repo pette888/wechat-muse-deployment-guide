@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="muse-view" content="VIEW_TOKEN">
+  <title>Muse 微信桥</title>
+  <link rel="icon" href="./icon.svg">
+  <link rel="stylesheet" href="./ui.css">
+  <script src="./ui.js" defer></script>
+</head>
+<body>
+<main>
+  <header>
+    <div class="brand">
+      <img src="./icon.svg" alt="" width="56" height="56">
+      <div><h1>Muse 微信桥</h1><p id="stamp">正在检查本机服务…</p></div>
+    </div>
+    <button id="refresh" type="button">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 4v6h-6M3 20v-6h6M4.5 9a8 8 0 0 1 14-2L21 10M3 14l2.5 3a8 8 0 0 0 14-2"/></svg>
+      刷新
+    </button>
+  </header>
+  <nav aria-label="微信桥页面">
+    <button data-panel="overview" aria-pressed="true">运行状态</button>
+    <button data-panel="setup" aria-pressed="false">安装与接入</button>
+  </nav>
+  <div id="overview">
+    <section id="health" aria-live="polite">
+      <div class="headline"><span id="light" class="lamp"></span><h2 id="title">正在读取状态</h2></div>
+      <p id="hint">只查看服务状态和计数，不读取聊天正文。</p>
+      <button type="button" class="primary" id="start" hidden>查看安装步骤</button>
+      <div id="stages" hidden>
+        <div><span>微信 · Alpha</span><strong id="alpha">待确认</strong></div>
+        <div><span>喜鹊脱敏</span><strong id="privacy">待确认</strong></div>
+        <div><span>Muse 审阅</span><strong id="muse">待确认</strong></div>
+      </div>
+    </section>
+    <div id="details" hidden>
+      <section>
+        <h2>消息处理</h2>
+        <div class="metrics">
+          <div><span>待审阅</span><b id="waiting"></b></div>
+          <div><span>脱敏重试</span><b id="retry"></b></div>
+          <div><span>待补查</span><b id="gaps"></b></div>
+          <div><span>发送未决</span><b id="uncertain"></b></div>
+        </div>
+        <p id="processed"></p>
+      </section>
+      <div class="split">
+        <section>
+          <h2>最近读取</h2>
+          <div class="row"><span>定时补查</span><b id="alerts"></b></div>
+          <div class="row"><span>每日汇总</span><b id="daily"></b></div>
+          <p>读取成功后，还需在本人微信核对是否收到。</p>
+        </section>
+        <section>
+          <h2>技术旁聊</h2>
+          <p id="care"></p>
+          <div id="receipts" hidden>
+            <div class="row"><span>已答批次 / 收到的留言</span><b id="answers"></b></div>
+            <div class="row"><span>已转达 / 已转达过</span><b id="returned"></b></div>
+            <div class="row"><span>等回执 / 未确认</span><b id="pending"></b></div>
+            <div class="row"><span>仅内部 / 发送未决</span><b id="internal"></b></div>
+            <p>Muse 报告的转达结果只保留最近 32 条。发送未决单独统计。</p>
+          </div>
+        </section>
+      </div>
+    </div>
+  </div>
+  <div id="setup" hidden>
+    <section>
+      <h2>接入 Muse 微信桥</h2>
+      <p id="bundle">正在核对随包工具…</p>
+      <p>已有微信桥可直接查看运行状态。首次配置需要 Windows、Alpha、蓝牙和自己的 Linux 收发桥。</p>
+      <div>
+        <h3>1. 准备喜鹊本机线路</h3>
+        <p>微信桥只接收喜鹊脱敏后的内容。先开启本机脱敏，关闭转交其他模型的选项。已有专用线路请跳过。缺少 muse-alpha-local 时依次运行以下两条命令，创建并隐藏本机线路。</p>
+        <div class="line"><code id="provider">magpie provider add muse-alpha-local url=http://127.0.0.1:38173/v1 key=local-only models=wechat-review list=off fallback-for-others=no</code><button data-copy="provider">复制</button></div>
+        <div class="line"><code id="hide">magpie provider listed muse-alpha-local no</code><button data-copy="hide">复制</button></div>
+      </div>
+      <h3>2. 只读检查</h3>
+      <p id="where"></p>
+      <div class="line"><code id="inspect"></code><button data-copy="inspect">复制</button></div>
+      <details>
+        <summary>首次安装或继续未完成的配对</summary>
+        <p>检查后再运行。安装器可能下载依赖、连接你指定的 Linux 主机，并要求本人配对和选择授权范围。已有正常安装无需再运行。</p>
+        <div class="line"><code id="install"></code><button data-copy="install">复制</button></div>
+      </details>
+      <p class="feedback" id="feedback" role="status"></p>
+    </section>
+    <section>
+      <h2>保留现有连接</h2>
+      <p>插件不会接管原有任务。移除插件后，已配置的服务、账号配对和历史进度继续保留。部署命令只在你粘贴并运行后生效。</p>
+      <a href="https://github.com/pette888/wechat-muse-deployment-guide/blob/main/docs/magpie.md" target="_blank" rel="noreferrer">查看接入与排查说明 ↗</a>
+    </section>
+  </div>
+  <footer><span>本机只读 · v1.1.0</span><span>微信 · Muse · 喜鹊</span></footer>
+</main>
+</body>
+</html>

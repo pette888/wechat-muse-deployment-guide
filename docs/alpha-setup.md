@@ -4,7 +4,7 @@
 
 ## 两处 AI 各用什么接口
 
-[Alpha 的 AI 助手](https://github.com/Alpha-zua/alpha-releases#ai-助手)会把按需读取的资料交给用户配置的模型，可用于问答、总结和记忆。[0.5.0 的公开 HTTP 接口](https://github.com/Alpha-zua/alpha-releases/blob/v0.5.0/docs/api/http-api.md)提供会话、消息、推送状态和消息订阅等能力，未列出让本地模型在推送前逐条脱敏的专用接口。这里由桥订阅消息，交给[本机 NPU 进程](../local-bridge/v14_npu.py)，再由[隐私处理模块](../local-bridge/v14_privacy.py)核实片段。配置 Alpha 的聊天模型不等于启用这条流程。
+[Alpha 的 AI 助手](https://github.com/Alpha-zua/alpha-releases#ai-助手)会把按需读取的资料交给用户配置的模型，可用于问答、总结和记忆。[0.5.0 的公开 HTTP 接口](https://github.com/Alpha-zua/alpha-releases/blob/v0.5.0/docs/api/http-api.md)提供会话、消息、推送状态和消息订阅等能力。桥通过 Alpha 订阅消息，再通过[本机喜鹊](magpie.md#route)处理，随后交给 Muse 审阅。无需配置 Alpha 的聊天模型。
 
 ## 单独使用本模块
 

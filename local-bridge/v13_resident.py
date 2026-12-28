@@ -131,8 +131,6 @@ def snapshot(conn, now):
     with conn.desk.lock:
         s = conn.desk.state
         rows = list(s["rows"].values())
-        model = getattr(conn.desk.pipeline,"model",None)
-        guard_stats = getattr(type(model),"guard_stats",None)
         return dict(time=now,stage="online" if conn.tools.online.is_set() and conn.feed.live else "connecting",
                     muse=conn.tools.online.is_set(),alpha=bool(conn.feed.live),gaps=len(s["gaps"]),
                     incomplete=bool(s["trimmed"]),unknown=s["unknown"],total=s["seq"],
@@ -150,7 +148,6 @@ def snapshot(conn, now):
                     immediate=getattr(conn.tools,"personal",None) is not None,
                     route_unavailable=getattr(conn.tools,"route_unavailable",False),
                     **(conn.desk.pipeline.stats() if conn.desk.pipeline is not None else {}),
-                    **(guard_stats(model) if guard_stats is not None else {}),
                     muse_submitted=sum(r.get("notice",{}).get("state")=="muse_ack" for r in rows),
                     send_unknown=sum(r.get("notice",{}).get("state")=="unknown" for r in rows),
                     grant=conn.desk.options["grant"], binding=conn.desk.binding)
@@ -388,8 +385,8 @@ def main(args):
                 ("alpha","muse","auto_added","total","analyzed","candidates","waiting","accepted","gaps",
                  "incomplete","unknown","analysis_only","scheduled_ready","immediate","route_unavailable",
                  "muse_submitted","send_unknown","privacy_ready","privacy_retry","privacy_busy",
-                 "privacy_processed","privacy_errors","npu_online","wake_pending","review_handoffs",
-                 "guard_online","guard_npu_ready","guard_cpu","guard_npu","guard_errors","guard_hits",
+                 "privacy_processed","privacy_errors","magpie_online","wake_pending","review_handoffs",
+                 *Pipeline.RETRY_FIELDS,*("privacy_fail_"+stage for stage in Pipeline.FAILURE_STAGES),
                  "last_wake_http","codex_mail") if type(pulse.get(k)) in (int,bool)))
             return 0
         return 1

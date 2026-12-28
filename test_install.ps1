@@ -18,6 +18,7 @@ function Test-MuseInputs {
     $options = Read-MuseOptions @('--apply','--interactive','--json','--root','E:\路径 含空格',
         '--key','E:\private keys\identity','--server','operator@server.invalid','--port','22')
     Assert-MuseCheck ($options.Count -eq 7) 'full deployment arguments'
+    Assert-MuseThrows { Read-MuseOptions @('--magpie') } 'no privacy mode option'
     Assert-MuseCheck ((Read-MuseOptions @('--messaging-only','--apply')).Count -eq 2) 'messaging only'
     Assert-MuseCheck ((Read-MuseOptions @('--alpha-exe','E:\应用程序\Alpha.exe')).Count -eq 1) 'specific Alpha'
     Assert-MuseThrows { Read-MuseOptions @('--alpha-exe','E:\fake.exe') } 'wrong Alpha executable'
@@ -72,13 +73,9 @@ function Test-MuseArchiveGuards {
     }
     Assert-MuseCheck ($script:ArchiveSha -ceq '7c45c9622400d578709a9b2cddbe8124cc21d382409d9f13406d706d28e31b14' -and
         $script:ArchiveSize -eq 21980728 -and $script:ArchiveUrl.StartsWith('https://github.com/astral-sh/python-build-standalone/releases/download/20260901/')) 'pinned upstream'
-    if ([IO.File]::Exists("$PSScriptRoot\scripts\npu-lock.json")) {
-        $pin = ([IO.File]::ReadAllText("$PSScriptRoot\scripts\npu-lock.json") | ConvertFrom-Json).python
-        Assert-MuseCheck ($pin.sha256 -eq $script:ArchiveSha -and $pin.url -eq $script:ArchiveUrl -and $pin.size -eq $script:ArchiveSize) 'NPU archive agreement'
-        $pins = $script:NativePins['3.12.14'] + $script:VcPins
-        foreach ($f in $pin.files.PSObject.Properties) {
-            Assert-MuseCheck ($pins[$f.Name] -eq $f.Value.sha256) 'NPU binary agreement'
-        }
+    $pins = $script:NativePins['3.12.14'] + $script:VcPins
+    foreach ($name in 'python.exe','pythonw.exe','python3.dll','python312.dll','vcruntime140.dll','vcruntime140_1.dll') {
+        Assert-MuseCheck ($pins[$name] -cmatch '^[a-f0-9]{64}$') 'pinned native binary'
     }
 }
 

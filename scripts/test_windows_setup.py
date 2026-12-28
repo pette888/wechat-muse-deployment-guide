@@ -99,6 +99,14 @@ class Case(unittest.TestCase):
         with patch.object(Path, "lstat", return_value=info), self.assertRaises(win.Stop):
             win.present(p)
 
+    def test_standalone_magpie_preflight(self):
+        lay = win.Layout(PureWindowsPath("E:/work"), PureWindowsPath("E:/apps/Alpha.exe"))
+        with (patch.object(win, "environment", return_value=lay), patch.object(win, "execute") as run,
+              contextlib.redirect_stdout(io.StringIO())):
+            self.assertEqual(win.main(["--root", "E:/work", "--json"]), 0)
+            self.assertIs(run.call_args.args[0], lay)
+            self.assertFalse(run.call_args.args[1])
+
     def test_render(self):
         lay = win.Layout(PureWindowsPath("E:/中文 助手"), PureWindowsPath("E:/应用/Alpha.exe"))
         src = (r'ROOT = r"D:\MuseBridge\temp"' + "\n" + r'PRIVATE = r"D:\MuseBridge\private"' +
@@ -152,11 +160,13 @@ class Case(unittest.TestCase):
         self.assertEqual(set(files), set(win.APP_FILES))
         self.assertNotIn(win.TEMPLATE.encode(), b"".join(files.values()))
         self.assertEqual(json.loads(marker)["source"], win.tree_hash(files))
-        self.assertEqual(len(files), 45)
+        self.assertEqual(len(files), 43)
+        self.assertIn("v14_magpie.py", files)
+        self.assertIn(b"from v14_magpie import BridgeAgent", files["v14_pipeline.py"])
+        self.assertIn("v14_privacy.py", files)
         self.assertIn("v14_mailbox.py", files)
         self.assertIn("v14_reconnect.py", files)
-        self.assertIn("v14_guard.py", files)
-        self.assertIn("v14_guard_rules.py", files)
+        self.assertTrue({"v14_guard.py", "v14_guard_rules.py", "v14_npu.py"}.isdisjoint(files))
         self.assertIn("v14_review_recovery.py", files)
         self.assertIn("手动切到 WinUSB", files["v6_pair.py"].decode())
         self.assertIn("6 分钟", files["v6_pair.py"].decode())
@@ -229,7 +239,7 @@ class Case(unittest.TestCase):
         self.mock("inventory", return_value=state)
         self.mock("sources", side_effect=fake_files)
         self.mock("kit_files", return_value=True)
-        self.mock("model_files", return_value=True)
+        self.mock("magpie_ready", return_value=True)
         self.mock("sdk_ready", return_value=True)
 
     def test_check_fresh_does_not_change_disk(self):
@@ -282,7 +292,7 @@ class Case(unittest.TestCase):
         self.mock("inventory", side_effect=[NO_TASK, ACTIVE])
         self.mock("sources", side_effect=fake_files)
         self.mock("kit_files", return_value=True)
-        self.mock("model_files", return_value=True)
+        self.mock("magpie_ready", return_value=True)
         self.mock("secure", side_effect=lambda lay, _: lay.private.mkdir(parents=True))
         self.mock("folders")
         self.mock("prepare_sdk")
@@ -435,20 +445,16 @@ class Case(unittest.TestCase):
         consent.assert_called_once()
         store.save.assert_not_called()
 
-    def test_model_requires_matching_runtime_lock(self):
-        self.lay.model.mkdir(parents=True)
-        checker = self.lay.root / "npu_setup.py"
-        write(checker)
-        verify = Mock()
-        module = dict(read_lock=lambda: {"pin": "locked"}, verify_install=verify, Stop=win.Stop)
-        with patch.object(win, "__file__", str(checker.with_name("windows_setup.py"))), \
-                patch.object(win.runpy, "run_path", return_value=module):
-            self.assertTrue(win.model_files(self.lay))
-            verify.assert_called_once_with(self.lay.model, {"pin": "locked"})
-            verify.side_effect = win.Stop("paths", "junction", 4)
-            with self.assertRaises(win.Stop) as err:
-                win.model_files(self.lay)
-            self.assertEqual(err.exception.step, "model")
+    def test_check_only_reads_magpie_policy_and_route(self):
+        probe = self.mock("command", return_value=(0,b""))
+        self.assertTrue(win.magpie_ready())
+        command = probe.call_args.args[0]
+        self.assertIn("policy();account()",command[-2])
+        self.assertNotIn("exchange",command[-2])
+        probe.return_value = (1,b"")
+        self.assertFalse(win.magpie_ready())
+        probe.side_effect = OSError("gateway unavailable")
+        self.assertFalse(win.magpie_ready())
 
     def test_ble_crlf_and_lf_are_equivalent(self):
         self.mock("SOURCE", new=self.lay.root)
@@ -486,16 +492,20 @@ class Case(unittest.TestCase):
 
     def test_health_is_not_just_a_process(self):
         pulse = dict(stage="online", grant="grant", time=NOW, alpha=True, muse=True, analysis_only=True,
-                     scheduled_ready=True, immediate=True, npu_online=True, guard_online=True, route_unavailable=False,
+                     scheduled_ready=True, immediate=True, magpie_online=True, route_unavailable=False,
                      gaps=0, send_unknown=0, unknown=0, incomplete=False)
         with patch.dict(sys.modules, {"release_policy": NS(key=lambda _: "grant")}):
             self.assertTrue(win.healthy(pulse, {}, NOW))
+            legacy = dict(pulse, npu_online=True, guard_online=True)
+            del legacy["magpie_online"]
+            self.assertFalse(win.healthy(legacy, {}, NOW))
+            self.assertFalse(win.healthy(dict(legacy, magpie_online=False), {}, NOW))
             self.assertTrue(win.healthy(dict(pulse, unknown=2, wake_pending=0), {}, NOW))
             self.assertFalse(win.healthy(dict(pulse, unknown=2, wake_pending=1), {}, NOW))
             self.assertFalse(win.healthy(dict(pulse, privacy_retry=1), {}, NOW))
             for change in [dict(time=NOW - 45), dict(time=NOW + 1), dict(stage="waiting_alpha"),
                            dict(gaps=1), dict(unknown=1), dict(send_unknown=1), dict(grant="different"),
-                           dict(immediate=False), dict(npu_online=False), dict(guard_online=False),
+                           dict(immediate=False), dict(magpie_online=False),
                            dict(route_unavailable=True)]:
                 self.assertFalse(win.healthy(dict(pulse, **change), {}, NOW))
         info = dict(mode="live", stream="LIVE", updated=NOW, release="14", reviewSource="scheduled",

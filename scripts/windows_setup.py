@@ -11,7 +11,6 @@ import logging
 import os
 from pathlib import Path, PureWindowsPath
 import re
-import runpy
 import stat
 import subprocess
 import sys
@@ -39,11 +38,11 @@ release_policy.py release_runtime.py release_source.py release_review.py
 v6_direct.py v6_link.py v6_vault.py v6_pair.py v6_pair_hashes.json
 v13_connector.py v13_delivery.py v13_feed.py v13_local.py v13_origin.py
 v13_pair.py v13_resident.py v13_review.py v13_scheduled.py v13_service.ps1
-v13_tools.py v14_guard.py v14_guard_rules.py v14_mailbox.py v14_npu.py v14_reconnect.py v14_pipeline.py v14_privacy.py v14_rollback.py
+v13_tools.py v14_mailbox.py v14_magpie.py v14_reconnect.py v14_pipeline.py v14_privacy.py v14_rollback.py
 v14_scope.py v14_review_recovery.py Tray.cs V13.md Muse.txt
 """.split()
 ROOT_FIELDS = {"alpha_mcp.py": 1, "bridge.py": 1, "live.py": 2, "release_runtime.py": 1,
-               "v6_vault.py": 1, "v6_pair.py": 1, "v13_service.ps1": 1, "v14_npu.py": 1,
+               "v6_vault.py": 1, "v6_pair.py": 1, "v13_service.ps1": 1,
                "Tray.cs": 2}
 TASK = "Muse-Alpha-Review-V13"
 STARTUP = "MuseAlphaReadOnlyV3"
@@ -138,7 +137,7 @@ class Layout:
             data=data, release=release, private=release / "private", app=release / APP,
             site=release / "sdk-env/Lib/site-packages", py=release / "sdk-env/Scripts/python.exe",
             home=data / "Muse-Alpha-V3/private", box=self.root / "temp/Muse-Alpha-V3",
-            pair=self.root / "tools/muse-ble/pair", model=data / "muse-pii-qwen-08b",
+            pair=self.root / "tools/muse-ble/pair",
             exe=release / APP / "Liuli.exe", manifest=release / "windows-v14.json",
         ).items():
             object.__setattr__(self, name, path)
@@ -192,18 +191,16 @@ def sources(lay):
     return files, json.dumps(marker, sort_keys=True).encode()
 
 
-def model_files(lay):
-    if not safe(lay.model):
-        return False
-    # Reuse the NPU lock, including the only allowed uv minor-version junction.
-    checker = Path(__file__).with_name("npu_setup.py")
-    require(safe(checker), "model", "请将 npu_setup.py、依赖锁和本脚本放在同一目录。")
-    module = runpy.run_path(str(checker))
+def magpie_ready():
+    # Validate only the policy and local account. No test message, device or model request.
+    code = ("import sys;sys.path.insert(0,sys.argv[1]);"
+            "from v14_magpie import policy,account;policy();account()")
     try:
-        module["verify_install"](lay.model, module["read_lock"]())
-    except module["Stop"] as exc:
-        raise Stop("model", "本机模型文件或路径未通过校验，请先运行 NPU 模块检查。", exc.code) from None
-    return True
+        result, _ = command([sys.executable, *FLAGS, "-S", "-c", code, SOURCE],
+                            "magpie", timeout=20, allowed=(0, 1))
+        return result == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
 
 
 def kit_files(lay):
@@ -747,7 +744,7 @@ def healthy(pulse, conf, now):
     return (pulse.get("stage") == "online" and 0 <= now - pulse.get("time", 0) < 45
             and pulse.get("grant") == key(conf)
             and all(pulse.get(k) is True for k in ("alpha", "muse", "analysis_only", "scheduled_ready",
-                                                   "immediate", "npu_online", "guard_online"))
+                                                   "immediate", "magpie_online"))
             and pulse.get("route_unavailable") is False
             and all(pulse.get(k) == 0 for k in ("gaps", "send_unknown"))
             # V14 keeps the count of earlier unanswered batches after a verified handoff.
@@ -774,7 +771,8 @@ def worker(action):
         elif action in ("health", "verify"):
             rec, conf, _, store = binding()
             verify_route(rec, conf, store)
-            if action == "health" and not healthy(Sealed(ROOT / "health.dpapi").load() or {}, conf, time.time()):
+            if action == "health" and not healthy(Sealed(ROOT / "health.dpapi").load() or {},
+                                                   conf, time.time()):
                 return 3
         elif action == "alpha_test":
             from live import check_owner
@@ -791,7 +789,7 @@ def worker(action):
                     setup_route(root)
                 elif not messagebox.askokcancel("启动微信桥 V14",
                         "即将注册当前用户登录时的审阅任务和托盘自启，并立即运行。\n"
-                        "已授权的消息经本机隐私处理后会进入 Muse，敏感信息可能漏判。"
+                        "已授权的消息经本机喜鹊脱敏后交给 Muse，未命中的内容会保留。"
                         "提醒通过已确认的专用旁聊发给本人。是否继续？", parent=root, default="cancel"):
                     return 3
             finally:
@@ -874,11 +872,12 @@ def execute(lay, apply, checks):
             verify_app(lay, files)
     paired = safe(lay.private / "device.dpapi")
     checks.update(source=True, installed=not fresh, alpha_exe=safe(lay.alpha) and lay.alpha.is_file(),
-                  model_files=model_files(lay), ble=paired or kit_files(lay), paired=paired,
+                  ble=paired or kit_files(lay), paired=paired,
                   sdk=not fresh and sdk_ready(lay), app=present(lay.app),
                   task=state["task"] == "running", startup=state["startup"], tray=state["tray"] == "running")
     require(checks["alpha_exe"], "alpha_exe", "请安装或指定可信 Alpha.exe 路径。", 3)
-    require(checks["model_files"], "model", "请先在相同根目录完成本机 NPU 模型准备和验证。", 3)
+    checks["magpie"] = magpie_ready()
+    require(checks["magpie"], "magpie", "请按 docs/magpie.md 核对喜鹊脱敏和专用本机线路。", 3)
     require(checks["ble"], "ble", "请先准备固定版本的 BLE 工具和独立虚拟环境。", 3)
     if fresh:
         require(apply, "install", "准备条件满足。请在本人 Windows 桌面继续 --apply。", 3)
@@ -911,7 +910,7 @@ def execute(lay, apply, checks):
     checks.update(task=state["task"] == "running", startup=state["startup"], tray=state["tray"] == "running",
                   healthy=local_health(lay))
     require(all(checks.values()), "health",
-            "尚未核实托盘、在线心跳、NPU、即时与兜底状态。等待预热后只读复查，勿重复配对。", 3)
+            "尚未核实托盘、在线心跳、脱敏、即时与兜底状态。等待预热后只读复查，勿重复配对。", 3)
 
 
 def environment(root, alpha):

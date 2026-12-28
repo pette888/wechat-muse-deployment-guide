@@ -45,13 +45,12 @@ class Controller(unittest.TestCase):
         self.mock(flow.win, "environment", return_value=self.layout)
         self.inventory = self.mock(flow.win, "inventory", return_value=dict(FRESH))
         self.mock(flow.win, "installer_lock", side_effect=contextlib.nullcontext)
-        self.hardware = self.mock(flow.win, "ps", return_value=b'{"radio":true,"npu":true}')
+        self.hardware = self.mock(flow.win, "ps", return_value=b'{"radio":true}')
         self.mock(flow.alpha, "paths", return_value=(self.root, None))
         self.alpha = self.mock(flow.alpha, "prepare")
         self.mock(flow.alpha, "ready_exe", return_value=self.layout.alpha)
         self.win = self.mock(flow.win, "execute", side_effect=self.windows)
         self.ble = self.mock(flow.ble, "execute", side_effect=self.kit)
-        self.npu = self.mock(flow.npu, "prepare", side_effect=self.model)
         self.remote = Mock(**INFO)
         self.remote.check.return_value = ONLINE
         self.remote.route.return_value = SID
@@ -89,14 +88,11 @@ class Controller(unittest.TestCase):
         checks["messaging"] = messaging
         checks["kit"] = True
 
-    def model(self, _, apply, checks):
-        self.assertTrue(apply)
-        checks["inference"] = True
-
     def windows(self, lay, apply, checks):
+        checks["magpie"] = True
         if not apply and not self.done:
             checks.update(sdk=False, paired=False, task=False, tray=False, healthy=False)
-            raise Stop("model", "pending")
+            raise Stop("ble", "pending")
         if apply:
             self.assertEqual(owner.read_private(self.root, owner.HINT), SID)
             self.create_binding(SID)
@@ -131,7 +127,7 @@ class Controller(unittest.TestCase):
         return rc, data
 
     def test_invalid_arguments_never_echo(self):
-        for flags in (["--token", "private-example"], ["--port", "21"], ["--interactive"], ["--apply"] * 2,
+        for flags in (["--magpie"], ["--token", "private-example"], ["--port", "21"], ["--interactive"], ["--apply"] * 2,
                       ["--messaging-only", "--alpha-exe", "private-example"], ["--server", REMOTE, "--port", "65536"],
                       ["--key", "private-example"], ["--server=private-example"], ["--ap"]):
             self.assertEqual(self.result(*flags)[0], 2)
@@ -150,11 +146,11 @@ class Controller(unittest.TestCase):
     def test_default_only_checks(self):
         with self.assertRaises(Stop) as result:
             self.instance().run()
-        self.assertEqual(result.exception.step, "model")
+        self.assertEqual(result.exception.step, "ble")
         self.assertFalse(self.root.exists())
         self.ssh.assert_not_called()
         self.ui.choose_server.assert_not_called()
-        self.npu.assert_not_called()
+        self.ble.assert_not_called()
         self.assertFalse(self.alpha.call_args.args[2])
 
     def test_missing_alpha_and_provided_server_does_not_apply(self):
@@ -192,8 +188,22 @@ class Controller(unittest.TestCase):
         self.ssh.assert_not_called()
         self.assertEqual(owner.profile(self.root), INFO)
 
-    def test_no_npu_never_silently_downgrades(self):
-        self.hardware.return_value = b'{"npu":false,"radio":true}'
+    def test_magpie_is_the_only_review_route(self):
+        self.assertEqual(self.instance(*ON).run()[0], "services")
+        self.assertTrue(self.checks["magpie"])
+        self.assertTrue(self.checks["radio_detected"])
+        self.ble.assert_called_once()
+
+    def test_magpie_route_failure_stops_before_remote(self):
+        self.win.side_effect = Stop("magpie", "missing")
+        with self.assertRaises(Stop) as blocked:
+            self.instance(*ON).run()
+        self.assertEqual(blocked.exception.step, "magpie")
+        self.ssh.assert_not_called()
+        self.ble.assert_not_called()
+
+    def test_no_radio_never_silently_downgrades(self):
+        self.hardware.return_value = b'{"radio":false}'
         self.ui.offer_messaging.return_value = False
         for args in ([], ON):
             with self.assertRaises(Stop) as stopped:
@@ -201,7 +211,7 @@ class Controller(unittest.TestCase):
             self.assertEqual(stopped.exception.step, "hardware")
         self.alpha.assert_not_called()
         self.ssh.assert_not_called()
-        self.npu.assert_not_called()
+        self.ble.assert_not_called()
 
     def test_approved_messaging_only_omits_hardware_and_alpha(self):
         self.assertEqual(self.instance("--messaging-only", *ON).run()[0], "bridge")
@@ -209,13 +219,13 @@ class Controller(unittest.TestCase):
         self.hardware.assert_not_called()
         self.alpha.assert_not_called()
         self.remote.route.assert_not_called()
-        self.npu.assert_not_called()
+        self.win.assert_not_called()
         self.assertEqual(owner.profile(self.root), INFO)
         self.assertEqual(self.instance("--messaging-only").run()[0], "bridge")
         self.ui.choose_server.assert_called_once()
 
     def test_unsupported_radio_offer_requires_private_approval(self):
-        self.hardware.return_value = b'{"npu":true,"radio":false}'
+        self.hardware.return_value = b'{"radio":false}'
         self.ui.offer_messaging.return_value = True
         self.assertEqual(self.instance(*ON).run()[0], "bridge")
         self.ui.offer_messaging.assert_called_once()
@@ -240,7 +250,7 @@ class Controller(unittest.TestCase):
                                                       "running", "paired", "task", "tray", "templates")))
         self.assertEqual(self.instance().run()[0], "services")
         self.assertEqual(self.instance(*ON).run()[0], "services")
-        self.npu.assert_called_once()
+        self.assertTrue(self.checks["magpie"])
         self.ble.assert_called_once()
         self.assertEqual(sum(bool(c.args[1]) for c in self.win.call_args_list), 1)
         self.ui.choose_server.assert_called_once()
@@ -266,7 +276,7 @@ class Controller(unittest.TestCase):
             self.instance(*ON).run()
         self.assertFalse(self.root.exists())
         self.send.assert_not_called()
-        self.npu.assert_not_called()
+        self.ble.assert_not_called()
 
     def test_no_route_replacement(self):
         self.create_binding(OTHER)
@@ -307,7 +317,7 @@ class Controller(unittest.TestCase):
         self.assertIsNone(owner.read_private(self.root, owner.TRANSFER))
         self.send.assert_not_called()
 
-    def test_only_missing_startup_can_be_completed_without_second_model(self):
+    def test_only_missing_startup_can_be_completed_without_pairing(self):
         instance = self.instance(*ON)
         instance.active = True
         instance.lay = self.layout
@@ -317,7 +327,7 @@ class Controller(unittest.TestCase):
                 raise Stop("health", "startup missing")
         self.win.side_effect = check
         instance.local()
-        self.npu.assert_not_called()
+        self.ble.assert_not_called()
         self.assertTrue(self.checks["startup"])
         self.assertEqual([c.args[1] for c in self.win.call_args_list], [False, True])
 
@@ -340,11 +350,15 @@ class Controller(unittest.TestCase):
         self.remote.call.assert_called_once()
         self.assertTrue(self.remote.call.call_args.kwargs["console"])
 
-    def test_no_download_retry_without_new_request(self):
-        self.npu.side_effect = flow.npu.Stop("download", "unconfirmed", 4)
-        with self.assertRaises(flow.npu.Stop):
+    def test_route_disappears_before_pairing(self):
+        def changed(lay, apply, checks):
+            if self.win.call_count > 1:
+                raise Stop("magpie", "disconnected")
+            self.windows(lay,apply,checks)
+        self.win.side_effect = changed
+        with self.assertRaises(Stop) as stopped:
             self.instance(*ON).run()
-        self.npu.assert_called_once()
+        self.assertEqual(stopped.exception.step,"magpie")
         self.send.assert_not_called()
         self.ble.assert_not_called()
         self.assertFalse(self.done)

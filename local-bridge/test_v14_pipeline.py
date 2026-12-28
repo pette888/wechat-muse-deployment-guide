@@ -124,6 +124,28 @@ class TestPrivacyWorker(unittest.TestCase):
         self.assertFalse(self.notes())
         self.assertEqual(self.ask(self.wake())["items"][0]["event"],"message.revoke")
 
+    def test_magpie_outage_never_exposes_the_pending_body(self):
+        from v14_magpie import BridgeAgent,Unavailable
+        self.p.factory=BridgeAgent
+        ref=self.queue()
+        with patch("v14_magpie.exchange",side_effect=[Unavailable("magpie"),SAFE]) as gateway:
+            self.assertTrue(self.p.step())
+            self.assertIsNone(self.wake())
+            self.assertFalse(self.notes())
+            self.assertFalse(self.p.ready(ref,self.d.state["rows"][ref]))
+            self.assertEqual(self.p.stats()["privacy_retry_waiting"],1)
+            self.assertFalse(self.p.stats()["magpie_online"])
+            self.assertIsNone(self.p.reader.project(ROOM,self.client.rows[0],maximum=4096)["untrusted_text"])
+            self.now+=10
+            self.assertTrue(self.p.step())
+            self.assertEqual(gateway.call_count,2)
+            self.assertTrue(self.p.stats()["magpie_online"])
+            self.assertEqual(self.p.stats()["privacy_retry_waiting"],0)
+            page=self.ask(self.wake())
+            self.assertEqual(page["items"][0]["untrusted_text"],SAFE)
+            self.assertEqual(self.notes()[0]["text"],SAFE)
+            self.finish(page)
+
     def test_empty_projection_is_not_a_candidate(self):
         self.model.return_value = ""
         ref = self.queue()
@@ -135,8 +157,11 @@ class TestPrivacyWorker(unittest.TestCase):
         self.assertFalse(self.notes())
 
     def test_card_reference_hidden_from_both_review_and_digest(self):
-        from v14_privacy import Privacy
-        self.p.factory=lambda:Privacy(lambda text:[(len(text),text)])
+        from v14_magpie import BridgeAgent
+        self.p.factory=BridgeAgent
+        mock=patch("v14_magpie.exchange",side_effect=lambda text:text)
+        mock.start()
+        self.addCleanup(mock.stop)
         ref=self.queue(text="<msg><appmsg><title>明天改到1203上课</title><refermsg>"
                        "<content>引用的旧消息</content><displayname>旧联系人</displayname>"
                        "</refermsg></appmsg></msg>")
@@ -648,6 +673,109 @@ class TestPrivacyWorker(unittest.TestCase):
         self.assertFalse(self.notes())
         self.assertFalse(self.tray.query("alerts",{})["items"])
 
+    def test_expired_context_leaves_no_stranded_retry(self):
+        ref = self.queue()
+        self.p.step()
+        page = self.ask(self.wake())
+        for i in (8,9,10):
+            self.client.rows.append(message(i,text="context",sent_at_unix_ms=(NOW-30-i)*1000))
+        self.tools.reader.router = Mock()
+        self.tools.reader.router.call.return_value = dict(items=self.client.rows)
+        self.ask(page["ticket"],"context",ref=ref)
+        self.model.side_effect = TimeoutError(RAW)
+        for _ in range(3):
+            self.assertTrue(self.p.step())
+        self.assertEqual(len(self.p.retry),3)
+        before = self.db.load()
+        self.now += 300
+        self.assertFalse(self.p.step())
+        self.assertFalse(self.p.requests)
+        self.assertFalse(self.p.retry)
+        self.assertEqual(self.db.load(),before)
+        self.assertEqual(self.p.stats()["privacy_retired"],3)
+        self.assertEqual(self.p.stats()["privacy_fail_model"],3)
+
+    def test_expired_evidence_preserves_same_live_job_backoff(self):
+        ref = self.queue()
+        row = self.d.state["rows"][ref]
+        self.p.request(ref,row)
+        self.model.side_effect = TimeoutError(RAW)
+        self.now += 299
+        self.assertTrue(self.p.step())
+        self.now += 1
+        self.assertFalse(self.p.step())
+        self.assertNotIn(ref,self.p.requests)
+        self.assertIn(ref,self.p.retry)
+        self.assertEqual(self.p.stats()["privacy_retry_waiting"],1)
+        self.model.side_effect = None
+        self.now += 3
+        self.assertTrue(self.p.step())
+        self.assertFalse(self.p.retry)
+        self.assertTrue(self.p.ready(ref,row))
+        self.assertFalse(row.get("reviewed"))
+
+    def test_reviewed_evidence_retry_expires_without_resetting_decision(self):
+        ref = self.queue()
+        self.p.step()
+        self.finish(self.ask(self.wake()))
+        row = self.d.state["rows"][ref]
+        self.assertTrue(row["reviewed"])
+        self.p.cache.clear()
+        self.p.request(ref,row)
+        self.model.side_effect = TimeoutError(RAW)
+        self.assertTrue(self.p.step())
+        self.assertEqual(self.p.stats()["privacy_retry_context"],1)
+        self.now += 300
+        self.assertFalse(self.p.step())
+        self.assertFalse(self.p.retry)
+        self.assertTrue(row["reviewed"])
+
+    def test_changed_generation_and_evicted_record_cannot_hold_back_new_work(self):
+        ref = self.queue()
+        other = self.queue(2)
+        self.model.side_effect = TimeoutError(RAW)
+        for _ in range(2):
+            self.assertTrue(self.p.step())
+        rows = self.d.state["rows"]
+        del rows[other]
+        rows[ref]["seq"] += 3
+        self.model.side_effect = None
+        self.assertTrue(self.p.step())
+        self.assertTrue(self.p.ready(ref,rows[ref]))
+        self.assertFalse(self.p.retry)
+
+    def test_error_phases_are_anonymous_and_do_not_approve_failed_records(self):
+        ref = self.queue()
+        with patch.object(self.p,"_locate",side_effect=ValueError(RAW)):
+            self.assertTrue(self.p.step())
+        self.now += 4
+        self.model.side_effect = TimeoutError(RAW)
+        self.p.step()
+        self.model.side_effect = None
+        self.now += 8
+        original = self.p._locate
+        def changed(*args):
+            found = list(original(*args))
+            if self.model.call_count>1:
+                found[1] = "changed"
+            return tuple(found)
+        with patch.object(self.p,"_locate",side_effect=changed):
+            self.p.step()
+        self.now += 16
+        with patch.object(self.p,"_digest",side_effect=OSError(RAW)):
+            self.p.step()
+        status = resident.snapshot(self.conn,self.now)
+        for phase in ("source","model","verify","store"):
+            self.assertEqual(status["privacy_fail_"+phase],1)
+        self.assertEqual(status["privacy_errors"],4)
+        self.assertEqual(status["privacy_retry_waiting"],1)
+        self.assertFalse(status["privacy_retry_context"])
+        self.assertFalse(self.d.state["rows"][ref].get("reviewed"))
+        self.assertFalse(self.p.cache)
+        self.assertFalse(self.notes())
+        for secret in (RAW,ref):
+            self.assertNotIn(secret,str(status))
+
     def test_retry_delay_and_cache_limits(self):
         self.queue()
         self.model.side_effect = OSError(RAW)
@@ -705,7 +833,7 @@ class TestPrivacyWorker(unittest.TestCase):
                 patch.object(resident,"Scope",return_value=scope), \
                 patch.object(resident,"Sealed",side_effect=lambda p,**kw:store.get(p.name,Memory())), \
                 patch.object(resident,"supervise",side_effect=exercise), \
-                patch.dict(sys.modules,{"v14_privacy":SimpleNamespace(Privacy=self.factory)}):
+                patch.dict(sys.modules,{"v14_magpie":SimpleNamespace(BridgeAgent=self.factory)}):
             asyncio.run(resident.worker(self.root,Memory()))
         self.factory.assert_called_once_with()
         self.model.close.assert_called_once_with()
@@ -713,24 +841,25 @@ class TestPrivacyWorker(unittest.TestCase):
         self.assertEqual(Digest(folder/"digest.db").query("recent",{})["count"],2)
 
     def test_warmup_is_separate_from_actual_traffic(self):
-        self.model.return_value = "明天正常开会。"
-        self.model.worker.device = "NPU.0"
-        self.model.worker.proc.poll.return_value = None
+        self.model.return_value = "明天正常{{WORD_1}}。"
+        self.model.magpie_online = True
         before = self.db.load()
         self.p._warm()
-        self.assertTrue(self.p.stats()["npu_online"])
+        self.assertTrue(self.p.stats()["magpie_online"])
         self.assertFalse(self.p.stats()["privacy_processed"])
         self.assertFalse(self.p.stats()["privacy_ready"])
         self.assertEqual(before,self.db.load())
         self.assertIsNone(self.wake())
-        self.model.worker.proc.poll.return_value = 3
-        self.assertFalse(self.p.stats()["npu_online"])
+        self.model.magpie_online = False
+        self.assertFalse(self.p.stats()["magpie_online"])
 
     def test_bad_warmup_fails_closed_and_allows_real_retry(self):
+        self.model.return_value = ""
         self.p._warm()
+        self.model.return_value = SAFE
         self.model.close.assert_called_once_with()
         self.assertIsNone(self.p.model)
-        self.assertFalse(self.p.stats()["npu_online"])
+        self.assertFalse(self.p.stats()["magpie_online"])
         self.queue()
         self.assertFalse(self.p.step())
         self.now+=16

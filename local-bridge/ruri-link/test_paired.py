@@ -88,6 +88,34 @@ class Paired(unittest.TestCase):
             with self.assertRaisesRegex(ch.Blocked,'wrong_peer'):
                 paired.prepare(self.store,self.rec,self.pin,self.excluded,False)
 
+    def test_manual_inbox_reuses_cursor_and_rejects_second_reader(self):
+        from contextlib import redirect_stdout
+        import io
+        from unittest.mock import AsyncMock
+        import inbox
+        root=HERE/'virtual'/'private'
+        managed,manual=Memory(),Memory()
+        def sealed(path):
+            return {'maintenance.dpapi':managed,'ruri-inbox.dpapi':manual}[path.name]
+        async def poll(item,save,owned,answer,*,baseline):
+            self.assertTrue(owned())
+            self.assertEqual(baseline,manual.value is None)
+            item['inbox']['position']=9
+            save(item)
+        with patch.multiple(paired,ROOT=root,Sealed=sealed,_store_lock=lambda path:nullcontext()), \
+                patch.object(inbox,'technical_poll',new=AsyncMock(side_effect=poll)) as check, \
+                patch.object(inbox,'answer_notes') as answer,redirect_stdout(io.StringIO()):
+            for _ in range(2):
+                self.assertTrue(paired.inbox_once('pin','room',lambda:True))
+            self.assertEqual(manual.value['inbox']['position'],9)
+            with self.assertRaisesRegex(ch.Blocked,'wrong_binding'):
+                paired.inbox_once('pin','other',lambda:True)
+            managed.value=dict(inbox={})
+            with self.assertRaisesRegex(ch.Blocked,'already_managed'):
+                paired.inbox_once('pin','room',lambda:True)
+            self.assertEqual(check.await_count,2)
+            answer.assert_not_called()
+
     def test_maintenance_waits_for_matching_reply(self):
         root=HERE/'virtual'/'private'
         query=[dict(op=ch.ASK,question='虚构技术问答')]
@@ -120,11 +148,17 @@ class Paired(unittest.TestCase):
                             select=Mock(return_value={'vm_auth_token':'mock'}),connect=Mock(),exchange=simulate):
             with self.assertRaisesRegex(ch.Blocked,'invalid_consultation'):
                 paired.run(False,query,automatic=True)
+            with self.assertRaisesRegex(ch.Blocked,'confirmation_pending'):
+                paired.run(False,[],inbox=True)
             self.assertTrue(paired.run(False,exercise,automatic=True))
             self.assertEqual(frames,[dict(status='confirmation_pending')])
             paired.sdk.assert_not_called()
             self.assertTrue(paired.run(False,query))
             self.assertIn('peer',self.store.value)
+            with patch.object(paired,'inbox_once',return_value=True) as check:
+                self.assertTrue(paired.run(False,[],inbox=True))
+                self.assertEqual(check.call_args.args[:2],(self.pin,state['sid']))
+                self.assertTrue(check.call_args.args[2]())
             self.assertNotIn('已核对',str(self.store.value))
             self.assertFalse(paired.run(False,exercise,automatic=True))
             self.assertNotIn('peer',self.store.value)

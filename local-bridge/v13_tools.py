@@ -158,7 +158,8 @@ class Queries:
         sender = _get(row,_SENDER)
         direction = message_direction(row,self.d.account,sender)
         return dict(time=ts//1000, ref=ref, sender=self.pseudonym(room,sender),
-                    direction=direction, untrusted_text=clean(row.get("text",row.get("content")), maximum) or None)
+                    direction=direction, untrusted_text=None if maximum>200 and self.d.pipeline is not None
+                    else clean(row.get("text",row.get("content")), maximum) or None)
 
     def anchor(self, ref):
         with self.d.lock:

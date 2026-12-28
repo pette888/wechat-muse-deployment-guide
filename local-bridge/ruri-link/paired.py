@@ -98,7 +98,30 @@ def observe_reply(row,ops,create,record_peer):
         record_peer(True)
 
 
-def run(create,ops,*,automatic=False):
+def inbox_once(pin,sid,owned):
+    # No background task. Keep this cursor separate from both WeChat and managed installations.
+    import tempfile
+    from inbox import technical_poll,return_status,answer_notes
+    def answer(notes):
+        with tempfile.TemporaryDirectory() as folder:
+            return answer_notes(notes,cwd=Path(folder))
+    with _store_lock(ROOT/'maintenance-run'):
+        managed=Sealed(ROOT/'maintenance.dpapi').load()
+        require(not managed or 'inbox' not in managed,'already_managed')
+        store=Sealed(ROOT/'ruri-inbox.dpapi')
+        item=store.load()
+        first=item is None
+        if first:
+            item=dict(pin=pin,inbox=dict(route=key('inbox',pin,sid),received=0,answered=0,uncertain=0))
+        require(item['pin']==pin and item['inbox']['route']==key('inbox',pin,sid) and owned(),'wrong_binding')
+        asyncio.run(technical_poll(item,store.save,owned,answer,baseline=first))
+        inbox=item['inbox']
+        print_json(dict(status='initialized' if first else 'checked',received=inbox['received'],
+                        answered=inbox['answered'],uncertain=inbox['uncertain'],returns=return_status(inbox)))
+        return True
+
+
+def run(create,ops,*,automatic=False,inbox=False):
     logging.disable(logging.CRITICAL)
     clean_environment()
     installed()
@@ -131,6 +154,9 @@ def run(create,ops,*,automatic=False):
                         and current())
             except Exception:
                 return False
+        if inbox:
+            require(not create and not automatic and not ops and peer and state['phase']=='ready','confirmation_pending')
+            return inbox_once(pin,sid,owned)
         def save(value):
             check(value,record)
             require(value['sid']==sid and owned(),'connection_changed')
@@ -165,10 +191,12 @@ def run(create,ops,*,automatic=False):
 
 
 def main(argv):
-    if argv not in (['--create'],['--live'],['--consult']):
-        print_json(dict(status='offline',options=['--create','--live']))
+    if argv not in (['--create'],['--live'],['--consult'],['--inbox-once']):
+        print_json(dict(status='offline',options=['--create','--live','--consult','--inbox-once']))
         return 0
     try:
+        if argv==['--inbox-once']:
+            return 0 if run(False,[],inbox=True) else 2
         create=argv==['--create']
         return 0 if run(create,[] if create else parse(sys.stdin.buffer.read()),automatic=argv==['--consult']) else 2
     except (Exception,KeyboardInterrupt) as exc:

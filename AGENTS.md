@@ -8,6 +8,8 @@
 
 在已授权的普通 Windows x64 交互桌面上操作。优先复用用户选定的干净仓库。只有链接时，获取 `pette888/wechat-muse-deployment-guide` 的 main 分支，记录提交号，保持该版本直至部署结束。没有 Git 也可使用[完整 ZIP](https://github.com/pette888/wechat-muse-deployment-guide/archive/refs/heads/main.zip)。源码和运行目录各自独立。不要将仓库放在 `D:\MuseBridge` 里面。不要下载来历不明的镜像，或把网络响应当命令执行。
 
+用户只要喜鹊插件时，请按[插件安装说明](docs/magpie.md)安装侧栏并核对页面。已有桥可直接查看状态。请勿因此重做配对、修改模型路由或运行 `--apply`。部署自动分析前核实喜鹊本机脱敏已启用。
+
 先读本文件，核对 [install.ps1](install.ps1) 和 [deploy.py](deploy.py)。在仓库根目录执行只读预检。默认不安装、不配对、不发送。若已有本机加密保存的 SSH 目标，预检也会连向该目标读取状态。
 
 ~~~powershell
@@ -20,7 +22,8 @@ powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\install.ps1 --js
 powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\install.ps1 --apply --interactive --json
 ~~~
 
-- 只要收发功能时，两条命令都加 `--messaging-only`。完整模式硬件不匹配时可由本人选择仅收发。千问需要 Intel NPU，不要改用 CPU 或云端处理原文。补充检测器 Guard 可以按输入长度或设备自检结果使用本机 CPU。
+- 自动分析只用[喜鹊本机脱敏](docs/magpie.md#route)。先核实本机端口、脱敏和专用账号。返回 `magpie` 时先修复本机线路，保留待处理消息。
+- 仅需微信双向收发时，两条命令都加 `--messaging-only`。该入口不分析其他会话。
 - 无交互桌面时，可在本人授权下使用 `--apply --json` 准备当前阶段能自动处理的部分。遇到需要本人操作的步骤，在原机的私人桌面继续。云端代码助手没有用户电脑权限，不能把云端运行算成本机安装。
 - 默认优先复用现有默认目录，新装优先 `D:\MuseBridge`，否则使用 `%LOCALAPPDATA%\MuseBridge`。指定其他目录用 `--root "E:\MuseBridge"`，此后每次都带相同参数。Alpha 无法唯一定位时用 `--alpha-exe "E:\Apps\Alpha\Alpha.exe"`。有可信 Python 时复用，缺少时仅在申请部署后为当前用户准备独立解释器，不改系统 PATH。
 - 首次连接优先让用户在本机窗口选已有 Linux 主机。也支持已获授权的 `--server`、`--port` 和 `--key` 路径参数。端口和私钥参数必须同时指定主机。密钥文件内容、主机信息、密码、Token、二维码和会话 ID 均不进对话。若需口令，请本人在私人终端解锁 SSH 代理。禁止关闭主机指纹校验。
@@ -38,9 +41,9 @@ powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\install.ps1 --ap
 | 3 | `pending` | 根据当前步骤继续。用户只需要处理下面列出的本人环节 |
 | 4 | `blocked` | 保留现场。先核对冲突、版本或未确认状态，解决原因后只读复查，禁止循环重装和重发 |
 
-`python`、`prepare`、`model`、`ble`、`install`、`linux_install` 等首次准备提示通常可由同一交互入口接续。无需用户自己逐个装依赖。系统缺少 OpenSSH 时，通过 Windows 的可选功能启用官方客户端，需要系统授权时交给本人。下载失败核对网络与发布源，保持摘要和来源校验。
+`python`、`prepare`、`ble`、`install`、`linux_install` 等首次准备提示通常可由同一交互入口接续。无需用户自己逐个装依赖。系统缺少 OpenSSH 时，通过 Windows 的可选功能启用官方客户端，需要系统授权时交给本人。下载失败核对网络与发布源，保持摘要和来源校验。
 
-`conflict`、`paused`、`binding_changed`、`identity`、`transfer_review`、`ble_attempt`、`linux_first_chat_review`、`linux_inspect_delivery` 或 `remote_changed` 时，优先检查原安装、原账号和待处理记录。保留暂停决定、配对、授权、去重、游标和待发状态。不删标记、不换目标、不自动停服或用旧凭据重配。其他版本由原管理入口维护。`health` 表示仍未核实全部服务，等预热或补查推进后只读复查。核对 `npu_online` 及 `guard_online`。只有 `guard_npu_ready` 为假时，Guard 可能仍在 CPU 工作，详见[模型说明](docs/npu-setup.md)。
+`conflict`、`paused`、`binding_changed`、`identity`、`transfer_review`、`ble_attempt`、`linux_first_chat_review`、`linux_inspect_delivery` 或 `remote_changed` 时，优先检查原安装、原账号和待处理记录。保留暂停决定、配对、授权、去重、游标和待发状态。不删标记、不换目标、不自动停服或用旧凭据重配。其他版本由原管理入口维护。`health` 表示仍未核实全部服务，等预热或补查推进后只读复查。确认最近一次喜鹊调用的 `magpie_online` 及 `privacy_retry`。
 
 ## 3　只在需要本人时提示
 
@@ -53,7 +56,7 @@ powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\install.ps1 --ap
 
 ## 4　核对后交付
 
-- 统一入口只管理受支持的 V14 服务。代码在 [local-bridge](local-bridge/README.md)，不要启动 `local-bridge/start.cmd`、实验程序、旧托盘或第二个轮询。V3/V13 名字是兼容保留。不要为部署重跑完整测试、模型基准或执行真实发信测试。
+- 统一入口只管理受支持的 V14 服务。代码在 [local-bridge](local-bridge/README.md)，不要启动 `local-bridge/start.cmd`、实验程序、旧托盘或第二个轮询。V3/V13 名字是兼容保留。不要为部署重跑完整测试或执行真实发信测试。
 - 全功能部署成功后检查 `checks.windows`、`checks.linux`、`checks.route_match`。`checks.templates` 仅表示本地生成成功。两个私人模板位于运行根目录的 `outputs\data\muse-setup-private\tasks`。按 [Muse 任务说明](docs/muse-tasks.md)优先核实旧任务。具备权限且用户要求时再配置缺失任务，保留游标和唯一目标。缺少任务管理能力时说明待核实项，不能用模板文件代替任务状态。
 - 分开说明微信双向聊天、授权消息分析、即时提醒、十分钟补查、日报的证据。已有同版本记录直接沿用。服务在线、SDK 受理和本人微信实收分别记录。未经明确授权不要发测试消息、创建任务、替用户确认、发帖或提交任何个人信息。
 - 出现问题查[运行手册](local-bridge/V13.md)、[收发端](docs/linux-setup.md)、[本机端](docs/windows-setup.md)和[排错说明](docs/troubleshooting.md)。只给用户当前需要的下一步，保留已有进度。

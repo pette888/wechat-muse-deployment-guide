@@ -176,7 +176,7 @@ class ResidentStore(unittest.TestCase):
                         conn.desk.ingest(event(timestamp=self.now))
         with patch.object(resident,"PRIVATE",self.root), \
                 patch.object(resident,"load_source",return_value=(self.client,self.bot)), \
-                patch("v14_privacy.Privacy",return_value=Mock(side_effect=lambda s:s)), \
+                patch("v14_magpie.BridgeAgent",return_value=Mock(side_effect=lambda s:s)), \
                 patch.object(resident,"check_account"), patch.object(resident,"supervise",side_effect=run):
             with exclusive(self.root):
                 asyncio.run(resident.worker(self.root,self.status))

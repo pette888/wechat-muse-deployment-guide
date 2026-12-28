@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="860" height="503" viewBox="0 0 860 503" role="img" aria-labelledby="title desc" lang="zh-CN">
   <title id="title">V14 的消息分析和提醒流程</title>
-  <desc id="desc">Alpha 读取授权消息，千问和 Guard 在本地脱敏，Muse 分析会话判断重要性。本机核实来源和投递状态，即时提醒、每十分钟补交和晚九点日报共用收发专用会话，经 Linux 收发桥到微信 ClawBot。</desc>
+  <desc id="desc">Alpha 读取授权消息，喜鹊在本机脱敏，Muse 分析会话判断重要性。本机核实来源和投递状态，即时提醒、每十分钟补交和晚九点日报共用收发专用会话，经 Linux 收发桥到微信 ClawBot。</desc>
   <defs>
     <marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto-start-reverse" markerUnits="userSpaceOnUse">
       <path d="M0 0 8 4 0 8Z" fill="#50677c"/>
@@ -33,8 +33,8 @@
   </g>
   <g transform="translate(322 54)">
     <rect class="pc" width="216" height="82" rx="12"/>
-    <text class="title" x="108" y="38">千问 + Guard</text>
-    <text class="detail" x="108" y="62">本机脱敏与原文核验</text>
+    <text class="title" x="108" y="38">喜鹊本机脱敏</text>
+    <text class="detail" x="108" y="62">失败时留在本机重试</text>
   </g>
   <g transform="translate(618 54)">
     <rect class="cloud" width="216" height="82" rx="12"/>

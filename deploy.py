@@ -81,7 +81,7 @@ def windows(args, checks, progress):
     try:
         step, message = setup.run(args, checks, progress)
         return 0, step, message
-    except (setup.Stop, setup.alpha.Stop, setup.npu.Stop) as exc:
+    except (setup.Stop, setup.alpha.Stop) as exc:
         return exc.code, exc.step, exc.message
 
 

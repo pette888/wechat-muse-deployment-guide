@@ -5,7 +5,6 @@ import os
 
 import alpha_setup as alpha
 import ble_setup as ble
-import npu_setup as npu
 import owner_setup as owner
 import ssh_setup as ssh
 import transfer
@@ -19,7 +18,7 @@ def default_root():
     alternate = drive / "MuseBridge"
     def managed(path):
         return any(win.safe(path / marker) for marker in
-                   (owner.FOLDER, ble.PRIVATE, Path("outputs/data") / win.RELEASE, npu.DEST))
+                   (owner.FOLDER, ble.PRIVATE, Path("outputs/data") / win.RELEASE))
     has_other = drive.is_dir() and managed(alternate)
     if managed(local):
         require(not has_other, "selection", "发现两处既有部署。仅在核实原目录后使用 --root 指定。", 3)
@@ -32,11 +31,9 @@ def default_root():
 HARDWARE = r"""
 $ErrorActionPreference='Stop'
 $list=@(Get-CimInstance -ClassName Win32_PnPEntity)
-$npu=@($list | Where-Object { $_.Status -eq 'OK' -and
-    ($_.Service -eq 'npu' -or $_.Name -like 'Intel*AI Boost*') })
 $radio=@($list | Where-Object { $_.Status -eq 'OK' -and
     $_.DeviceID -like 'USB\VID_8087&PID_0033\*' -and $_.Service -eq 'BTHUSB' })
-@{npu=($npu.Count -gt 0);radio=($radio.Count -eq 1)} | ConvertTo-Json -Compress
+@{radio=($radio.Count -eq 1)} | ConvertTo-Json -Compress
 """
 
 
@@ -72,18 +69,16 @@ class Deployment:
             self.hardware()
 
     def hardware(self):
-        # Preflight a first install before downloading the model. OpenVINO still verifies execution.
         detected = json.loads(win.ps(["-Command", HARDWARE], "hardware", self.lay))
-        require(all(type(detected.get(k)) is bool for k in ("npu", "radio")), "hardware",
-                "未能确认 Intel NPU 和蓝牙设备。", 3)
-        self.checks.update(npu_detected=detected["npu"], radio_detected=detected["radio"])
-        if detected["npu"] and detected["radio"]:
+        require(type(detected.get("radio")) is bool, "hardware", "未能确认蓝牙设备。", 3)
+        self.checks["radio_detected"] = detected["radio"]
+        if detected["radio"]:
             return
         if self.desktop.interactive and self.desktop.offer_messaging():
             self.args.messaging_only = True
             self.checks["messaging_only"] = True
             return
-        raise Stop("hardware", "首次分析配对需可用 Intel NPU 和 8087:0033 原驱动蓝牙。"
+        raise Stop("hardware", "首次分析配对需 8087:0033 原驱动蓝牙。"
                    "可核对驱动，或用 --messaging-only 仅部署微信收发。")
 
     def target(self):
@@ -213,7 +208,7 @@ class Deployment:
         self.checks["alpha"] = True
 
     def local(self):
-        # Check before applying. Never launch a second inference worker on a healthy installation.
+        # Check before applying to avoid disturbing a running installation.
         lay = self.lay
         local = {}
         try:
@@ -227,11 +222,7 @@ class Deployment:
                 require(exc.step == "health" and local.get("binding") and self.desktop.interactive,
                         "existing", "已发现运行中的组件。请核对原安装，不重装、不重新配对。", 3)
             else:
-                self.progress("model", "准备本地千问和 Guard，用虚构文本验证推理。首次下载可能需要几分钟。")
-                metrics = {}
-                npu.prepare(lay.model, True, metrics)
-                require(metrics.get("inference") is True, "model", "未核实 NPU 推理，分析尚未启动。")
-                self.checks.update(inference=True, model_files=True)
+                require(local.get("magpie"), "magpie", "先核实本机喜鹊线路，再继续分析配对。", 3)
                 if not win.safe(lay.private / "device.dpapi"):
                     self.progress("ble", "核验并准备分析设备使用的蓝牙工具。")
                     ble.execute(self.root, True, False, {})
@@ -244,7 +235,7 @@ class Deployment:
         self.checks["windows"] = True
 
     def record_local(self, local):
-        for key in ("sdk", "model_files", "ble", "task", "startup", "tray", "binding", "paired", "healthy"):
+        for key in ("sdk", "magpie", "ble", "task", "startup", "tray", "binding", "paired", "healthy"):
             if key in local:
                 self.checks[key] = local[key]
         if local.get("healthy"):
@@ -271,7 +262,7 @@ class Deployment:
                 try:
                     win.execute(self.lay, False, local_checks)
                 except Stop as exc:
-                    if exc.code != 3 or exc.step in ("desktop", "paused") or self.active and (
+                    if exc.code != 3 or exc.step in ("desktop", "paused", "magpie") or self.active and (
                             exc.step != "health" or not local_checks.get("binding")):
                         raise
                     local_problem = exc

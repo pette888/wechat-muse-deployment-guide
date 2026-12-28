@@ -1,4 +1,4 @@
-"""Single local privacy worker. Only verified projections reach automatic review."""
+"""Send review excerpts through the local Magpie gateway."""
 from collections import OrderedDict, deque
 from copy import copy, deepcopy
 from datetime import datetime
@@ -15,9 +15,9 @@ from v14_scope import room_start
 
 
 def _privacy():
-    # Deferred import keeps status, migrations and the V5 tray independent of the model.
-    from v14_privacy import Privacy
-    return Privacy()
+    # Status and migrations do not open the gateway.
+    from v14_magpie import BridgeAgent
+    return BridgeAgent()
 
 
 class Pipeline:
@@ -27,6 +27,9 @@ class Pipeline:
     REQUESTS = 64
     AUDIT_PAGE = 64
     AUDIT_INTERVAL = 120
+    FAILURE_STAGES = ("warm","withdraw","repair","source","model","verify","store")
+    RETRY_FIELDS = ("privacy_retry_waiting","privacy_retry_context","privacy_retry_stale",
+                    "privacy_retired")
 
     def __init__(self, source, config, path, bound, *, factory=_privacy, timer=time.monotonic):
         self.source,self.d,self.path,self.bound = source,source.desk,path,bound
@@ -45,34 +48,61 @@ class Pipeline:
                                        if r["op"]=="message.revoke" and "original_ts" in r)
         self.withdraw_after = 0
         self.processed = self.errors = self.cooldown = 0
+        self.retired = 0
+        self.failures = dict.fromkeys(self.FAILURE_STAGES,0)
+        self.phase = "source"
         self.busy = False
+
+    def _failed(self,stage):
+        self.failures[stage] += 1
+        self.errors += 1
+
+    def _retry_kind(self,ref,seq,now,clock):
+        # Backoff belongs to one generation. A temporary request can share
+        # its key with a regular pending record, which must keep its delay.
+        row = self.d.state["rows"].get(ref)
+        if row is not None:
+            if row.get("seq")!=seq or row["op"]!="message.new":
+                return "stale"
+            if not row.get("reviewed") and row["delivery"]=="waiting" and row["ts"]>=clock-7*DAY:
+                return "waiting"
+        elif seq is not None:
+            return "stale"
+        request = self.requests.get(ref)
+        if request and request[0].get("seq")==seq and request[1]>now:
+            return "context"
+        return "stale"
 
     def stats(self):
         # Under desk.lock. Never include a message, account, ref or model exception.
-        worker = getattr(self.model,"worker",None)
-        proc = getattr(worker,"proc",None)
-        return dict(privacy_ready=len(self.cache),privacy_retry=len(self.retry),privacy_busy=self.busy,
+        now,clock = self.timer(),self.d.clock()
+        counts = dict.fromkeys(("waiting","context","stale"),0)
+        for ref,(_,_,seq) in self.retry.items():
+            counts[self._retry_kind(ref,seq,now,clock)] += 1
+        return dict(magpie_online=bool(getattr(self.model,"magpie_online",False)),
+                    privacy_ready=len(self.cache),privacy_retry=len(self.retry),privacy_busy=self.busy,
                     privacy_processed=self.processed,privacy_errors=self.errors,
+                    privacy_retired=self.retired,
+                    **{"privacy_retry_"+k:v for k,v in counts.items()},
+                    **{"privacy_fail_"+k:v for k,v in self.failures.items()},
                     revisit_pages=self.source.revisit_pages,revisit_errors=self.source.revisit_errors,
                     recovered_new=self.source.recovered_new,recovered_revokes=self.source.recovered_revokes,
-                    withdrawal_pending=len(self.withdrawals),
-                    npu_online=bool(getattr(worker,"device",None)=="NPU.0" and proc and proc.poll() is None))
+                    withdrawal_pending=len(self.withdrawals))
 
     def _warm(self):
-        # A single synthetic check on the privacy thread keeps first-use model
-        # startup off the first real notification. It never enters the journal.
+        # Check routing without journal entries. Magpie may also mask the probe.
         self.busy = True
         try:
             if self.source.stop.is_set() or self.bound() is not True:
                 return
             self.model = self.factory()
-            if self.model("明天正常开会。")!="明天正常开会。":
+            if not self.model("明天正常开会。"):
                 raise ValueError("warmup")
         except Exception:
             if self.model is not None:
                 self.model.close()
                 self.model = None
-            self.errors+=1
+            self._failed("warm")
             self.cooldown = self.timer()+15
         finally:
             self.busy = False
@@ -152,7 +182,7 @@ class Pipeline:
             with d.lock:
                 self.withdrawals.move_to_end(ref)
                 self.withdraw_after = self.timer()+10
-                self.errors += 1
+                self._failed("withdraw")
 
     def request(self,ref,row):
         # Private queue for evidence selected locally or already scoped context.
@@ -219,16 +249,23 @@ class Pipeline:
         # Caller holds desk.lock. Only one background thread consumes jobs.
         d,now = self.d,self.timer()
         rows = d.state["rows"]
+        clock = d.clock()
         for ref,(row,expiry) in list(self.requests.items()):
             if (expiry<=now or self.ready(ref,row)
                     or rows.get(ref,{}).get("seq")!=row.get("seq")):
                 del self.requests[ref]
-            elif self.retry.get(ref,(0,))[0]<=now:
+        # Drop only in-memory delays that no longer belong to a job.
+        # Sweep before returning the first ready request, even under load.
+        for ref,(_,_,seq) in list(self.retry.items()):
+            if self._retry_kind(ref,seq,now,clock)=="stale":
+                del self.retry[ref]
+                self.retired += 1
+        for ref,(row,_) in self.requests.items():
+            if self.retry.get(ref,(0,))[0]<=now:
                 return ref,row
         # Alternate rooms even when a single busy group has a long backlog.
         first,allowed = {},{}
         pending = [0,0]  # Separate bounded budgets for fresh messages and rechecks.
-        clock = d.clock()
         for ref,r in rows.items():
             if (r["delivery"]!="waiting" or r["op"]!="message.new" or r.get("reviewed")
                     or r.get("unresolved") or r["ts"]<clock-7*DAY or r.get("retry",0)>clock):
@@ -346,6 +383,7 @@ class Pipeline:
         if repair and row.get("excerpt_source",proof)!=proof:
             if not legacy or "excerpt" not in row or row["excerpt_source"]!=key(salt,legacy):
                 raise ValueError("changed original")
+        self.phase = "model"
         if text.strip() and self.model is None:
             try:
                 self.model = self.factory()
@@ -359,11 +397,13 @@ class Pipeline:
             raise ValueError("invalid projection")
         filtered = result.strip()[:4096]
         # A long inference can span a reconnect, edit, withdrawal or changed grant.
+        self.phase = "verify"
         if self.bound() is not True or self._locate(ref,row,room,epoch)[1]!=signature:
             raise ValueError("source changed")
         current()
         seal = None
         if repair or "seq" in row and not row.get("reviewed"):
+            self.phase = "store"
             digest = self._digest()
             def validate():
                 if repair:
@@ -409,6 +449,7 @@ class Pipeline:
                 return False
             job = self._next()
         repair = not job
+        self.phase = "source"
         try:
             if repair and not self.repairs:
                 self._audit_page()
@@ -431,17 +472,17 @@ class Pipeline:
                     if not job:
                         self.audit.clear()
                         self.audit_after = self.timer()+self.AUDIT_INTERVAL
-                    self.errors += 1
+                    self._failed("repair")
                     return bool(job)
                 if self.d.state["rows"].get(ref,{}).get("op")=="message.revoke":
                     self.discard(ref)
                     return True
                 delay = min(300,2*self.retry.get(ref,(0,2))[1])
-                self.retry[ref] = (self.timer()+delay,delay)
+                self.retry[ref] = (self.timer()+delay,delay,row.get("seq"))
                 self.retry.move_to_end(ref)
                 if len(self.retry)>self.d.CAP+self.REQUESTS:
                     self.retry.popitem(last=False)
-                self.errors += 1
+                self._failed(self.phase)
         finally:
             self.reader.lookup.clear()
             self.busy = False

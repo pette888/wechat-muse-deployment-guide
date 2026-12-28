@@ -8,7 +8,6 @@ $script:VcPins = @{
     'vcruntime140.dll' = 'd5e4d9a3e835fa679450145d6a7d94e36573a509317111904d9b3712c30d9066'
     'vcruntime140_1.dll' = '1f2d41c4aa5db0bc33ebf7b66d72943a817d7ce6cbe880502a9403823633093f'
 }
-# The 3.12 archive and native runtime hashes match scripts/npu-lock.json.
 $script:NativePins = @{
     '3.12.14' = @{
         'python.exe' = '1a967738a234a3bd90e8fa8b925e20a994326e1eb8b74913026a9449a933e6db'

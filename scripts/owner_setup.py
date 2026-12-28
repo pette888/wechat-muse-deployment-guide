@@ -160,8 +160,8 @@ class Desktop:
     def offer_messaging(self):
         from tkinter import messagebox
         return messagebox.askokcancel("仅使用微信收发",
-            "没有检测到受支持的 Intel NPU 或首次分析配对需要的蓝牙设备。\n"
-            "可先只部署微信收发，不读取其他会话，不下载隐私模型。以后可从相同入口补装。\n"
+            "没有检测到首次分析配对需要的蓝牙设备。\n"
+            "可先只部署微信收发，不读取其他会话。以后可从相同入口补装。\n"
             "点确定仅部署收发，点取消保留原状。", parent=self.window(), default="cancel")
 
     def show_tasks(self, lay):

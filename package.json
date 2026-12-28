@@ -1,0 +1,64 @@
+{
+  "name": "magpie-wechat-muse",
+  "version": "1.1.0",
+  "description": "微信桥 · 在喜鹊里查看 Muse 审阅、脱敏、补查和技术咨询回执，随包提供完整部署工具。",
+  "author": "pette888",
+  "license": "SEE LICENSE IN LICENSE",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/pette888/wechat-muse-deployment-guide.git"
+  },
+  "homepage": "https://github.com/pette888/wechat-muse-deployment-guide#readme",
+  "bugs": {
+    "url": "https://github.com/pette888/wechat-muse-deployment-guide/issues"
+  },
+  "keywords": [
+    "magpie-plugin",
+    "magpie-page",
+    "opencode-plugin",
+    "wechat",
+    "muse"
+  ],
+  "main": "./index.mjs",
+  "engines": {
+    "magpie": ">=0.1.7905",
+    "bun": ">=1.4.4"
+  },
+  "files": [
+    "index.mjs",
+    "magpie",
+    "README.md",
+    "AGENTS.md",
+    "LICENSE",
+    "deploy.py",
+    "install.ps1",
+    "Install.cmd",
+    "test_install.ps1",
+    "local-bridge",
+    "docs",
+    "scripts",
+    "templates"
+  ],
+  "scripts": {
+    "test": "bun test magpie/plugin.test.mjs"
+  },
+  "magpie": {
+    "icon": "https://raw.githubusercontent.com/pette888/wechat-muse-deployment-guide/main/magpie/boot/icon.svg",
+    "page": {
+      "title": "Muse Bridge",
+      "titles": {
+        "zh": "Muse 微信桥",
+        "zh-TW": "Muse 微信橋"
+      },
+      "file": "magpie/boot/index.html",
+      "icon": "magpie/boot/icon.svg",
+      "service": {
+        "port": 43877,
+        "option": "port"
+      }
+    },
+    "options": {
+      "port": 43877
+    }
+  }
+}

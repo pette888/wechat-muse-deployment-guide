@@ -1,0 +1,54 @@
+*{box-sizing:border-box}
+:root{color-scheme:light;--bg:#f5f7fb;--pane:#fff;--text:#15223c;--muted:#586982;--edge:#dfe6f1;--blue:#1659dd;--tint:#ecf4ff;--green:#037652;--gold:#9a5200;--wash:#e8fbf4;--line:#e9eef5}
+:root[data-theme=dark]{color-scheme:dark;--bg:#10141d;--pane:#191f2d;--text:#f0f4ff;--muted:#adb9cd;--edge:#323d52;--blue:#89b3ff;--tint:#162949;--green:#5be5b5;--gold:#ffbe72;--wash:#122f2a;--line:#2b3448}
+body{margin:0;color:var(--text);background:var(--bg);font:14px/1.55 system-ui,"Microsoft YaHei",sans-serif}
+[hidden]{display:none!important}
+main{max-width:940px;margin:0 auto;padding:clamp(15px,3vw,32px)}
+header,.brand,nav,button,footer,.headline,.row,.line{display:flex;align-items:center}
+header,footer,.row,.line{justify-content:space-between;gap:12px}
+.brand{gap:13px}
+h1,h2,h3,p{margin:0}
+h1{font-size:23px;letter-spacing:-.6px;line-height:1.3}
+h2{font-size:16px}
+h3{margin-top:18px;font-size:14px}
+p,footer,.metrics span,#stages span{font-size:13px;color:var(--muted)}
+p{margin:5px 0 0}
+button,summary{cursor:pointer}
+button{border:1px solid var(--edge);border-radius:10px;background:var(--pane);color:var(--text);font:inherit;font-weight:550;padding:7px 14px;gap:7px;white-space:nowrap}
+button:hover{border-color:var(--blue);color:var(--blue)}
+button:disabled{opacity:.6;cursor:wait}
+:focus-visible{outline:3px solid var(--blue);outline-offset:3px}
+button svg{width:16px;height:16px;stroke:currentColor;stroke-width:1.9;fill:none;stroke-linecap:round;stroke-linejoin:round}
+nav{gap:22px;border-bottom:1px solid var(--edge);margin:14px 0}
+nav button{padding:10px 2px;margin-bottom:-1px;background:none;border:none;border-bottom:2px solid transparent;border-radius:0;color:var(--muted)}
+nav button[aria-pressed=true]{border-color:var(--blue);color:var(--blue)}
+section{background:var(--pane);padding:clamp(16px,2.3vw,20px);border:1px solid var(--edge);border-radius:18px;margin-bottom:14px}
+#health{background:linear-gradient(112deg,var(--tint),var(--pane) 55%,var(--wash));padding:clamp(19px,3vw,28px)}
+.headline{gap:12px}
+.headline h2{font-size:22px;line-height:1.38}
+.lamp{height:11px;width:11px;border-radius:50%;background:currentColor;color:var(--muted);box-shadow:0 0 0 5px color-mix(in srgb,currentColor 12%,transparent)}
+.good{color:var(--green)}
+.warn{color:var(--gold)}
+#stages,.metrics,.split{display:grid;gap:14px}
+#stages{grid-template-columns:repeat(3,1fr);margin-top:21px;border-top:1px solid var(--edge);padding-top:16px}
+#stages>div{display:flex;flex-direction:column;gap:3px}
+.metrics{grid-template-columns:repeat(4,1fr);margin:15px 0 11px}
+.metrics>div+div{border-left:1px solid var(--edge);padding-left:clamp(9px,3vw,28px)}
+.metrics b{display:block;font-size:29px;font-weight:620;line-height:1.45}
+b,strong{font-weight:600;font-variant-numeric:tabular-nums}
+.split{grid-template-columns:1fr 1fr}
+.row{padding:8px 0;border-bottom:1px solid var(--line);flex-wrap:wrap;font-size:13px}
+.row b{text-align:right}
+.row+p{margin-top:13px}
+footer{padding:3px 4px;font-size:12px}
+.primary{background:#145ce9;color:#fff;border:none;margin-top:16px}
+.primary:hover{background:#0949ca;color:#fff}
+.line{align-items:flex-start;background:var(--bg);padding:12px 14px;border-radius:12px;margin-top:10px}
+.line code{min-width:0;overflow-wrap:anywhere;user-select:all;font:13px/1.6 Consolas,monospace}
+.line button{flex-shrink:0;font-size:13px;padding:4px 10px}
+details{margin-top:18px}
+summary,a{color:var(--blue);font-weight:550}
+a{display:inline-block;margin-top:12px;text-decoration-thickness:1px;text-underline-offset:3px}
+.feedback{color:var(--green)}
+@media(max-width:630px){.split{display:block}.metrics{grid-template-columns:1fr 1fr}.metrics>div:nth-child(3){border:none;padding-left:0}#stages{gap:8px}.brand{gap:8px}.brand img{width:42px;height:42px}.brand h1{font-size:19px}#stamp{font-size:12px}header button{padding:7px 9px}.row{gap:6px}.headline h2{font-size:19px}}
+@media(max-width:360px){#stages{grid-template-columns:1fr}#stages>div{flex-direction:row;justify-content:space-between}header button svg{display:none}footer{flex-wrap:wrap}}
