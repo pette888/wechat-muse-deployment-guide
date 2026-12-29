@@ -19,7 +19,7 @@
 | 已有安装的离线转换限制 | [回退说明](ROLLBACK.md) |
 | 基础查询、协议、工具目录和回流兼容 | [V2](V2.md) · [V3](V3.md) · [V4](V4.md) · [V5](V5.md) |
 | 早期设备实验和历史设计 | [模拟设备](V6.md) · [直连设计](V6-release.md) |
-| 独立实验，部署时跳过 | [模拟页面](Muse-Space-创建说明.txt) · [空间](space-lab/README.md) · [单次回执](probe-lab/README.md) · [模拟联调](space-gadget-lab/README.md) · [技术协作](ruri-link/README.md) |
+| 独立实验，部署时跳过 | [模拟页面](Muse-Space-setup.txt) · [空间](space-lab/README.md) · [单次回执](probe-lab/README.md) · [模拟联调](space-gadget-lab/README.md) · [技术协作](ruri-link/README.md) |
 
 `V13.md`、`v13_*.py`、`Muse-Alpha-Review-V13` 和 `Muse-Alpha-V3` 沿用兼容名称。运行时以受保护安装目录、登录任务入口和新鲜状态中的 `release="14"` 为准。公开包不含个人配对、授权、聊天库、运行快照或可直接替换的旧版。
 
