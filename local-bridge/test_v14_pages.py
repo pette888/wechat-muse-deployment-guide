@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 from alpha_client import AlphaError
 from test_release6 import Memory
-from test_v13 import ROOM
+from test_v13 import ROOM, event
 import test_v14_pipeline as lab
 from v13_review import TTL
 from v13_scheduled import ScheduledDigest
@@ -40,7 +40,7 @@ class AlertPages(unittest.TestCase):
     def restart(self):
         f = self.f
         f.tray = ScheduledDigest(f.path,None,f.client,lambda:True,f.view,f.ledger,
-                                 lambda:f.now,verified_only=True)
+                                 lambda:f.now)
 
     def test_off_page_recheck_keeps_unread_alert_without_holding_another_room(self):
         first = self.page(limit=1)
@@ -93,6 +93,94 @@ class AlertPages(unittest.TestCase):
         self.assertEqual(self.ids(after),[self.c])
         self.assertFalse(after["incomplete"])
         self.assertEqual(self.ids(self.page()),[self.a,self.c])
+
+    def test_unconsumed_legacy_cursor_survives_magpie_migration(self):
+        f = self.f
+        initial = self.page()
+        f.d.state["rows"][self.b].pop("excerpt_via",None)
+        f.d.save()
+        self.restart()
+        head = self.page()
+        self.assertEqual(self.ids(head),[self.a])
+        self.assertTrue(head["incomplete"])
+        self.assertEqual(self.page(head["nextAfter"])["nextAfter"],head["nextAfter"])
+        self.assertEqual(self.ids(self.page(initial["items"][1]["id"])),[self.c])
+        self.assertTrue(f.p.step())
+        self.assertEqual(self.page(head["nextAfter"])["items"],initial["items"][1:])
+
+    def test_early_tray_revoke_releases_unread_migration_cursor(self):
+        f = self.f
+        self.page()
+        f.d.state["rows"][self.b].pop("excerpt_via")
+        f.d.save()
+        self.assertFalse(self.ids(self.page(1)))
+        f.tray.ingest(event(2,sessionId="second",event="message.revoke"))
+        page = self.page(1)
+        self.assertEqual(self.ids(page),[self.c])
+        self.assertTrue(page["incomplete"])
+        self.assertFalse(f.p.step())
+        f.d.ingest(event(2,sessionId="second",event="message.revoke"))
+        confirmed = self.page(1)
+        self.assertEqual(self.ids(confirmed),[self.c])
+        self.assertFalse(confirmed["incomplete"])
+
+    def test_reserved_legacy_projection_is_not_missing_from_alerts(self):
+        f = self.f
+        self.page()
+        row = f.d.state["rows"][self.b]
+        row.pop("excerpt_via")
+        for kind in ("unknown","muse_ack","accepted","claimed"):
+            with self.subTest(kind=kind):
+                row["notice"] = dict(state=kind,time=f.now)
+                f.d.save()
+                page = self.page(1)
+                self.assertEqual(self.ids(page),[self.c])
+                self.assertFalse(page["incomplete"])
+                self.assertTrue(f.tray.query("daily",dict(date=self.day.isoformat()))["incomplete"])
+
+    def test_missing_verified_projection_preserves_cursor_and_only_marks_its_day(self):
+        f = self.f
+        initial = self.page()
+        with f.tray._db() as db:
+            db.execute("DELETE FROM notes WHERE id=?",(f.d.state["rows"][self.b]["excerpt_id"],))
+        page = self.page(1)
+        self.assertEqual((self.ids(page),page["nextAfter"],page["incomplete"]),([],1,True))
+        self.assertTrue(f.tray.query("daily",dict(date=self.day.isoformat()))["incomplete"])
+        other = (self.day-timedelta(days=1)).isoformat()
+        self.assertFalse(f.tray.query("daily",dict(date=other))["incomplete"])
+        self.assertTrue(f.p.step())
+        self.assertEqual(self.page(1)["items"],initial["items"][1:])
+
+    def test_legacy_base_does_not_replay_expired_alerts(self):
+        self.f.ledger = Memory()
+        self.restart()
+        self.assertEqual(self.f.ledger.load()["base"],3)
+        self.f.now += 86401
+        self.assertFalse(self.ids(self.page()))
+        daily = self.f.tray.query("daily",dict(date=self.day.isoformat()))
+        self.assertEqual((daily["total"],daily["important"]),(3,3))
+
+    def test_reopened_unsealed_legacy_anchor_keeps_its_id_until_finish(self):
+        f = self.f
+        f.ledger = Memory()
+        self.restart()
+        row = f.d.state["rows"][self.b]
+        f.p.discard(self.b)
+        for field in ("excerpt","excerpt_id","excerpt_source","excerpt_via"):
+            row.pop(field)
+        with f.tray._db() as db:
+            db.execute("UPDATE notes SET rawid='2',talker='second',name='second' WHERE id=2")
+        f.d.save()
+        self.assertFalse(self.ids(self.page(1)))
+        self.recheck()
+        self.assertFalse(self.ids(self.page(1)))
+        for _ in range(2):
+            self.assertTrue(f.p.step())
+        review = f.ask(f.wake())
+        self.assertTrue(next(n for n in f.notes() if n["id"]==2)["rawid"].startswith("~"))
+        self.assertEqual(self.page(1)["nextAfter"],1)
+        f.finish(review,self.b)
+        self.assertEqual(self.ids(self.page(1)),[self.b,self.c])
 
     def test_existing_excerpts_keep_original_ids_across_retry(self):
         self.f.ledger = Memory()

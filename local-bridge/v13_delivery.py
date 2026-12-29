@@ -217,7 +217,7 @@ class Personal(Outbox):
         blocked = set()
         for token,(ref,r,_) in zip(tokens,batch):
             note = notes.get(token)
-            if (r["raw"] in withdrawn or not note or note["talker"]!=r["room"]
+            if (r.get("excerpt_via")!="magpie" or r["raw"] in withdrawn or not note or note["talker"]!=r["room"]
                     or note["id"]!=r.get("excerpt_id")
                     or note["name"]!=r["room"] or note["timestamp"]!=r["ts"]
                     or not note["has_body"] or r.get("excerpt")!=key(

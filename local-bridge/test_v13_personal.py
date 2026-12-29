@@ -113,7 +113,7 @@ class PersonalTest(unittest.TestCase):
         asyncio.run(self.worker.flush(self.transport,lambda:True))
         self.transport.post_notice.assert_not_awaited()
         self.f.finish([2])
-        self.assertEqual([x["rawid"] for x in self.f.alerts()["items"]],["2"])
+        self.assertEqual([x["rawid"] for x in self.f.alerts()["items"]],[self.f.ref(2)])
 
     def test_previously_submitted_does_not_reappear(self):
         self.review()

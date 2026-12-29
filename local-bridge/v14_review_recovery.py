@@ -145,7 +145,7 @@ def prepare(conn,path,ledger):
             require(db.execute("SELECT 1 FROM notes WHERE rawid=? AND talker=? AND timestamp=? AND id>? "
                                "AND length(trim(text))>0",(token,r["room"],ts,ledger["base"])).fetchone())
             target = reader.locate(room,r)
-            view = reader.project(room,target)
+            view = reader.project(room,target,metadata_only=True)
             require(view and view["ref"]==ref and view["time"]==ts)
             text,signature = Pipeline._content(room,target,view)
             require(not Pipeline.recall_message(target,text))

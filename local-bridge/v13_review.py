@@ -518,6 +518,7 @@ class ReviewTools(Tools):
                     row["direction"] = directions.get(ref,"unknown")
                 if ref in lease.get("seals",{}):
                     row["excerpt"],row["excerpt_source"],row["excerpt_id"] = lease["seals"][ref]
+                    row["excerpt_via"] = "magpie"
                     row.pop("redacted",None)
                 if ref in lease.get("redacted",()):
                     if ref in refs:

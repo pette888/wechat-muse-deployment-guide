@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test"
 import { join } from "node:path"
 import { readFileSync } from "node:fs"
-import { summarize, handler, installer } from "./service.mjs"
+import { runInNewContext } from "node:vm"
+import { summarize, handler, installer, hasKit } from "./service.mjs"
 import WechatMuse from "../index.mjs"
 
 const t = 1000000
@@ -53,6 +54,63 @@ test("only status labels and numeric counters cross the process boundary", () =>
   for (const state of ["absent","unsupported"]) expect(summarize({state,secret:1})).toEqual({state})
   for (const x of [null,{}, {state:"PRIVATE"}]) expect(summarize(x)).toEqual({state:"unavailable"})
 })
+function panel() {
+  const html = readFileSync(join(import.meta.dir,"index.html"),"utf8")
+  const nodes = Object.fromEntries([...html.matchAll(/ id="([^"]+)"/g)].map(([,id]) => [id, {}]))
+  nodes.refresh.disabled = true
+  const ctx = { document:{documentElement:{dataset:{}},getElementById:id=>nodes[id],querySelectorAll:()=>[]},
+    parent:null, window:null, URLSearchParams, location:{search:"?theme=light"}, setInterval() {} }
+  runInNewContext(readFileSync(join(import.meta.dir,"ui.js"),"utf8"), ctx)
+  return {nodes, render:ctx.render}
+}
+test("the panel explains hidden checks and separates history from pending work", () => {
+  const {nodes, render} = panel()
+  for (const [key, cause] of [["route_unavailable","投递线路"],["immediate","即时提醒"],
+    ["scheduled_ready","定时读取"],["running","审阅服务"],["analysis_only","分析授权"]]) {
+    const h = snapshot()
+    h.review[key] = !h.review[key]
+    render(summarize(h,t))
+    expect(nodes.hint.textContent).toContain(cause)
+  }
+  const h = snapshot()
+  h.review.incomplete = true
+  render(summarize(h,t))
+  expect(nodes.privacy.textContent).toBe("最近调用成功")
+  expect(nodes.hint.textContent).toContain("历史消息覆盖不完整，当前没有待处理")
+  expect(nodes.processed.textContent).not.toContain("历史消息覆盖不完整")
+  h.review.waiting = 1
+  render(summarize(h,t))
+  expect(nodes.hint.textContent).toContain("有待处理")
+  expect(nodes.processed.textContent).toContain("历史消息覆盖不完整")
+  delete h.review.waiting
+  render(summarize(h,t))
+  expect(nodes.hint.textContent).toContain("尚未核实")
+})
+test("deployment needs the installer modules, Windows app and both task templates", () => {
+  const files = new Set()
+  const file = {isFile:()=>true,size:1}
+  expect(hasKit(path => { files.add(path); return file })).toBe(true)
+  const app = readFileSync(join(import.meta.dir,"../scripts/windows_setup.py"),"utf8")
+    .match(/APP_FILES = """([^"]+)"""/)[1].trim().split(/\s+/)
+  for (const name of app) expect(files.has(join(import.meta.dir,"../local-bridge",name))).toBe(true)
+  for (const name of ["deploy_windows.py","remote_loader.py","muse-alerts.txt","muse-daily.txt"]) {
+    expect(hasKit(path => path.endsWith(name) ? {...file,size:0} : file)).toBe(false)
+  }
+  expect(hasKit(() => { throw Error("unreadable") })).toBe(false)
+  expect(hasKit(() => ({isFile:()=>false,size:1}))).toBe(false)
+})
+test("an unverified kit cannot leave an old install command available", () => {
+  const {nodes, render} = panel()
+  const ready = {state:"absent", kit:true, installer:".\\install.ps1"}
+  for (const state of [{...ready,kit:false}, {...ready,state:"unavailable"}, {state:"expired"}, {state:"absent"}]) {
+    render(ready)
+    expect(nodes.commands.disabled).toBe(false)
+    expect(nodes.install.textContent).toContain("--apply --interactive")
+    render(state)
+    expect(nodes.commands).toMatchObject({disabled:true,hidden:true})
+    expect(nodes.install.textContent + nodes.inspect.textContent).toBe("")
+  }
+})
 test("installation has a single privacy path", () => {
   const page = readFileSync(join(import.meta.dir,"index.html"),"utf8")
   const ui = readFileSync(join(import.meta.dir,"ui.js"),"utf8")
@@ -77,6 +135,20 @@ test("the bundled page and service port agree with the manifest", () => {
   expect(boot).toMatch(/src="_magpie\/bridge.js"[\s\S]+src="boot.js"/)
   expect(readFileSync(join(import.meta.dir,"boot/boot.js"),"utf8")).toContain(String(page.service.port))
 })
+test("discovery metadata matches the sidebar and stays within the catalog limits", () => {
+  const manifest = JSON.parse(readFileSync(join(import.meta.dir,"../package.json")))
+  const {name, summary, icon, page} = manifest.magpie
+  expect(name).toBe(page.titles.zh)
+  expect(Buffer.byteLength(name)).toBeLessThanOrEqual(80)
+  expect(manifest.keywords).toContain("magpie-plugin")
+  for (const lang of ["zh","zh-TW","en"]) {
+    expect(summary[lang].trim().length).toBeGreaterThan(0)
+    expect(Buffer.byteLength(summary[lang])).toBeLessThanOrEqual(300)
+  }
+  const repo = manifest.repository.url.replace("git+https://github.com/","").replace(/\.git$/,"")
+  expect(icon).toBe("https://raw.githubusercontent.com/" + repo + "/main/" + page.icon)
+  expect(manifest.bugs.url).toBe("https://github.com/" + repo + "/issues")
+})
 test("entry refuses ports outside the user range", async () => {
   for (const port of [0,80,1000.1,65536,"invalid"]) await expect(WechatMuse(null,{port})).rejects.toThrow()
 })
@@ -88,7 +160,11 @@ test("sandbox uses a token and only the status route permits its null origin", a
   const page = await req("/","GET",{origin:"null"})
   expect(page.headers.has("access-control-allow-origin")).toBe(false)
   expect(page.headers.get("content-security-policy")).toContain("default-src 'none'")
-  const key = (await page.text()).match(/name="muse-view" content="([^"]+)"/)[1]
+  const html = await page.text()
+  const {version} = JSON.parse(readFileSync(join(import.meta.dir,"../package.json"),"utf8"))
+  expect(html).toContain("本机只读 · v" + version)
+  expect(html).toContain('id="commands" aria-label="部署命令" disabled hidden')
+  const key = html.match(/name="muse-view" content="([^"]+)"/)[1]
   expect(key).not.toBe("VIEW_TOKEN")
   const headers = {origin:"null","x-muse-view":key}
   expect((await req("/status","OPTIONS",headers)).status).toBe(204)

@@ -141,7 +141,7 @@ class Queries:
     def pseudonym(self, room, uid):
         return key(self.d.state["salt"],room,uid)[:16] if uid else None
 
-    def project(self, room, row, *, maximum=200):
+    def project(self, room, row, *, maximum=200, metadata_only=False):
         scoped(row,self.d.account,room)
         if row.get("username",room)!=room:
             raise ValueError("scope")
@@ -158,7 +158,7 @@ class Queries:
         sender = _get(row,_SENDER)
         direction = message_direction(row,self.d.account,sender)
         return dict(time=ts//1000, ref=ref, sender=self.pseudonym(room,sender),
-                    direction=direction, untrusted_text=None if maximum>200 and self.d.pipeline is not None
+                    direction=direction, untrusted_text=None if metadata_only or maximum>200 and self.d.pipeline is not None
                     else clean(row.get("text",row.get("content")), maximum) or None)
 
     def anchor(self, ref):
@@ -301,7 +301,7 @@ class Queries:
             matches = [r for r in rows if identifier(r)==anchor["raw"]]
             if matches:
                 if (len(matches)!=1 or _stamp(matches[0])//1000!=ts
-                        or not self.project(room,matches[0])):
+                        or not self.project(room,matches[0],metadata_only=True)):
                     raise ValueError("invalid anchor")
                 return matches[0]
             offset = page(data,offset,len(rows),50)["nextOffset"]

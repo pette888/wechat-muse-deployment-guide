@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process"
-import { existsSync, readFileSync } from "node:fs"
+import { lstatSync, readFileSync } from "node:fs"
 import { join, relative, sep } from "node:path"
 import { homedir } from "node:os"
 import { promisify } from "node:util"
@@ -24,16 +24,20 @@ export function summarize(value, now = Math.floor(Date.now() / 1000)) {
   const pulse = fresh(h.time, 45, now)
   const tray = fresh(value.tray?.at, 30, now) && value.tray.live === true
   const privacy = pulse && h.magpie_online === true
-  const online = pulse && tray && privacy && h.running === true && h.route_unavailable === false
-    && ["alpha", "muse", "scheduled_ready", "analysis_only", "immediate"].every(k => h[k] === true)
+  const issue = [
+    ["tray", tray], ["alpha", h.alpha], ["privacy", privacy], ["muse", h.muse],
+    ["running", h.running], ["analysis_only", h.analysis_only], ["scheduled_ready", h.scheduled_ready],
+    ["route", h.route_unavailable === false], ["immediate", h.immediate]
+  ].find(([, ok]) => ok !== true)?.[0]
+  const state = value.paused ? "paused" : !pulse ? "stale" : issue ? "check" : "online"
   const report = {
-    state: value.paused ? "paused" : !pulse ? "stale" : online ? "online" : "check",
+    state, issue: state === "check" ? issue : undefined,
     at: safeCount(h.time), tray, alpha: pulse && h.alpha === true, muse: pulse && h.muse === true,
     privacy,
     alerts: reading(value.alerts), daily: reading(value.daily),
     waiting: safeCount(h.waiting), retry: safeCount(h.privacy_retry), gaps: safeCount(h.gaps),
     uncertain: safeCount(h.send_unknown), wake: safeCount(h.wake_pending), processed: safeCount(h.privacy_processed),
-    errors: safeCount(h.privacy_errors), incomplete: h.incomplete !== false
+    errors: safeCount(h.privacy_errors), incomplete: typeof h.incomplete === "boolean" ? h.incomplete : null
   }
   if (care) {
     report.care = { at: safeCount(care.at), manual: care.manual === true, active: care.enabled === true && fresh(care.at, 660, now),
@@ -67,18 +71,43 @@ export function installer(path, home) {
   return "(Join-Path $HOME '" + sub + "/install.ps1')"
 }
 
+const required = [
+  "install.ps1", "deploy.py", "templates/muse-alerts.txt", "templates/muse-daily.txt",
+  "local-bridge/ruri-link/inbox.py",
+  ...`deploy_windows.py alpha_setup.py ble_setup.py ble-requirements.txt owner_setup.py
+    windows_setup.py ssh_setup.py transfer.py remote_loader.py linux_setup.py bridge_ctl.py
+    status.py first_chat.py`.split(/\s+/).map(name => "scripts/" + name),
+  ...`alpha_client.py alpha_mcp.py bridge.py digest.py echo_filter.py extensions.py history_sync.py
+    live.py media_bridge.py pages.py routing.py release_events.py release_policy.py release_runtime.py
+    release_source.py release_review.py v6_direct.py v6_link.py v6_vault.py v6_pair.py v6_pair_hashes.json
+    v13_connector.py v13_delivery.py v13_feed.py v13_local.py v13_origin.py v13_pair.py v13_resident.py
+    v13_review.py v13_scheduled.py v13_service.ps1 v13_tools.py v14_mailbox.py v14_magpie.py
+    v14_reconnect.py v14_pipeline.py v14_privacy.py v14_rollback.py v14_scope.py v14_review_recovery.py
+    Tray.cs V13.md Muse.txt`.split(/\s+/).map(name => "local-bridge/" + name)
+]
+
+export function hasKit(stat = lstatSync) {
+  try {
+    return required.every(name => {
+      const file = stat(join(root, name))
+      return file.isFile() && file.size > 0
+    })
+  } catch { return false }
+}
+
 export function handler(port, probe = readStatus) {
   const origin = "http://127.0.0.1:" + port
   const token = crypto.randomUUID()
+  const { version } = JSON.parse(readFileSync(join(root, "package.json"), "utf8"))
   const template = readFileSync(join(directory, "index.html"), "utf8")
+    .replace("PLUGIN_VERSION", /^\d+[\w.+-]*$/.test(version) ? version : "—")
   const assets = new Map([["/ui.css", "ui.css"], ["/ui.js", "ui.js"], ["/icon.svg", "boot/icon.svg"]])
-  const kit = ["install.ps1", "deploy.py", "scripts/windows_setup.py", "local-bridge/v14_magpie.py",
-    "local-bridge/ruri-link/inbox.py", "templates/muse-daily.txt"].every(name => existsSync(join(root, name)))
   let inFlight, last = 0, cached
   async function status() {
     if (cached && Date.now() - last < 5000) return cached
     inFlight ??= probe().then(result => {
-      cached = { ...result, kit, installer: installer(root, homedir()) }
+      const kit = hasKit()
+      cached = { ...result, kit, installer: kit ? installer(root, homedir()) : null }
       last = Date.now()
       return cached
     }).finally(() => { inFlight = undefined })

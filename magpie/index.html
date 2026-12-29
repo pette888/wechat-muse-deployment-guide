@@ -72,21 +72,21 @@
     <section>
       <h2>接入 Muse 微信桥</h2>
       <p id="bundle">正在核对随包工具…</p>
-      <p>已有微信桥可直接查看运行状态。首次配置需要 Windows、Alpha、蓝牙和自己的 Linux 收发桥。</p>
-      <div>
+      <p>已有微信桥可直接查看运行状态。首次配置自动分析需要 Windows、Alpha、蓝牙和自己的 Linux 收发桥。</p>
+      <fieldset id="commands" aria-label="部署命令" disabled hidden>
         <h3>1. 准备喜鹊本机线路</h3>
-        <p>微信桥只接收喜鹊脱敏后的内容。先开启本机脱敏，关闭转交其他模型的选项。已有专用线路请跳过。缺少 muse-alpha-local 时依次运行以下两条命令，创建并隐藏本机线路。</p>
+        <p>自动审阅只向 Muse 提交经喜鹊处理的正文。手动查询和导出可能包含原文。先开启本机脱敏，关闭转交其他模型的选项。已有专用线路请跳过。缺少 muse-alpha-local 时依次运行以下两条命令，创建并隐藏本机线路。</p>
         <div class="line"><code id="provider">magpie provider add muse-alpha-local url=http://127.0.0.1:38173/v1 key=local-only models=wechat-review list=off fallback-for-others=no</code><button data-copy="provider">复制</button></div>
         <div class="line"><code id="hide">magpie provider listed muse-alpha-local no</code><button data-copy="hide">复制</button></div>
-      </div>
-      <h3>2. 只读检查</h3>
-      <p id="where"></p>
-      <div class="line"><code id="inspect"></code><button data-copy="inspect">复制</button></div>
-      <details>
-        <summary>首次安装或继续未完成的配对</summary>
-        <p>检查后再运行。安装器可能下载依赖、连接你指定的 Linux 主机，并要求本人配对和选择授权范围。已有正常安装无需再运行。</p>
-        <div class="line"><code id="install"></code><button data-copy="install">复制</button></div>
-      </details>
+        <h3>2. 只读检查</h3>
+        <p id="where"></p>
+        <div class="line"><code id="inspect"></code><button data-copy="inspect">复制</button></div>
+        <details>
+          <summary>首次安装或继续未完成的配对</summary>
+          <p>检查后再运行。安装器可能下载依赖、连接你指定的 Linux 主机，并要求本人配对和选择授权范围。已有正常安装无需再运行。</p>
+          <div class="line"><code id="install"></code><button data-copy="install">复制</button></div>
+        </details>
+      </fieldset>
       <p class="feedback" id="feedback" role="status"></p>
     </section>
     <section>
@@ -95,7 +95,7 @@
       <a href="https://github.com/pette888/wechat-muse-deployment-guide/blob/main/docs/magpie.md" target="_blank" rel="noreferrer">查看接入与排查说明 ↗</a>
     </section>
   </div>
-  <footer><span>本机只读 · v1.1.0</span><span>微信 · Muse · 喜鹊</span></footer>
+  <footer><span>本机只读 · vPLUGIN_VERSION</span><span>微信 · Muse · 喜鹊</span></footer>
 </main>
 </body>
 </html>

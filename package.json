@@ -1,6 +1,6 @@
 {
   "name": "magpie-wechat-muse",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "微信桥 · 在喜鹊里查看 Muse 审阅、脱敏、补查和技术咨询回执，随包提供完整部署工具。",
   "author": "pette888",
   "license": "SEE LICENSE IN LICENSE",
@@ -43,6 +43,12 @@
     "test": "bun test magpie/plugin.test.mjs"
   },
   "magpie": {
+    "name": "Muse 微信桥",
+    "summary": {
+      "zh": "在 Windows 侧栏查看微信桥运行状态、喜鹊脱敏、补查和技术旁聊回执。附首次接入工具，安装插件不会自动配对或发消息。",
+      "zh-TW": "在 Windows 側欄查看微信橋執行狀態、喜鵲脫敏、補查和技術對話回執。附首次設定工具，安裝外掛不會自動配對或傳送訊息。",
+      "en": "Check Muse WeChat Bridge status, Magpie redaction, catch-up and receipts on Windows. Includes setup tools. Installing the sidebar does not pair devices or send messages."
+    },
     "icon": "https://raw.githubusercontent.com/pette888/wechat-muse-deployment-guide/main/magpie/boot/icon.svg",
     "page": {
       "title": "Muse Bridge",

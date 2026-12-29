@@ -8,17 +8,21 @@
 
 在装有[喜鹊](https://github.com/yetone/magpie)的电脑上运行。测试版本为喜鹊 0.1.7905。需要 Windows 才能查看本机分析状态。
 
+在喜鹊的“插件”里打开“发现”，在“非官方，来自 GitHub”中搜索 `Muse 微信桥` 或 `wechat-muse-deployment-guide`，核对作者 `pette888` 后安装。目录还没更新时，可用下面的命令直接安装同一仓库。
+
 ~~~powershell
 magpie plugin add github:pette888/wechat-muse-deployment-guide
 ~~~
 
-也可在[发行页](https://github.com/pette888/wechat-muse-deployment-guide/releases/tag/v1.1.0)下载 ZIP 或 TGZ，核对 `SHA256SUMS` 后先解压。喜鹊 0.1.7905 直接添加 TGZ 文件时会登记路径，但无法加载插件。请在解压后能看到 `package.json` 和 `index.mjs` 的目录中运行下面的命令。
+也可在[发行页](https://github.com/pette888/wechat-muse-deployment-guide/releases/latest)下载 ZIP 或 TGZ，核对 `SHA256SUMS` 后先解压。喜鹊 0.1.7905 直接添加 TGZ 文件时会登记路径，但无法加载插件。请在解压后能看到 `package.json` 和 `index.mjs` 的目录中运行下面的命令。
 
 ~~~powershell
 magpie plugin add (Get-Location).Path
 ~~~
 
 使用本地目录时请保留该目录。安装一种来源即可。已有侧栏先通过喜鹊插件管理更新原来的来源，避免重复加载。
+
+**更新侧栏只更新插件和随包工具。** 已部署的微信桥需通过原来的管理入口单独升级。若安装检查返回 `source` 或 `conflict`，请保留原目录、配对和投递记录，先核对安装来源。侧栏页脚显示插件版本，不能用它判断后台版本。
 
 打开侧栏中的“Muse 微信桥”。首页读取本机状态、待审与脱敏重试、会话补查、提醒交接和技术旁聊回执。插件通过本机 `127.0.0.1:43877` 提供页面，只接受状态查询。它不会向页面提供原文、账号、配对信息或旁聊编号。Windows 安装检查需本人在 PowerShell 中运行。只要看状态时无需执行安装命令。
 
@@ -27,6 +31,8 @@ magpie plugin add (Get-Location).Path
 ## 自动分析的本机脱敏线路
 
 每条新消息和用于审阅的上下文都由喜鹊处理。微信桥没有独立的脱敏模型，也没有发送未处理正文的选项。喜鹊会保留未命中规则的文字。
+
+即时提醒、补查、日报和自动审阅的上下文只使用经喜鹊处理并核验过的摘录。升级后，后台在空闲时从已授权的原消息重建七天内缺少来源记录的摘录。新消息优先。原消息已撤回、无法核实或喜鹊不可用时，自动任务不会改用旧正文。重建不要求 Muse 重新判断，也不会重新投递已交接的提醒。
 
 1. 在喜鹊的“隐私与安全”确认开启脱敏。请勿开启把敏感请求转交其他模型的选项。已有专用线路时先核对，不要重复添加。
 2. **只有缺少专用线路时**才运行下面两条命令。第一条创建本机接收端，第二条从其他助手的模型列表隐藏它。`local-only` 仅用于本机回环地址，勿填云端密钥。

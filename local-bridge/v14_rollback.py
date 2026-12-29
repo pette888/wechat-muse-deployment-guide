@@ -139,6 +139,7 @@ def _check_notes(notes, journal, ledger, aliases, by_alias, now):
         del row["excerpt"]
         row.pop("excerpt_id",None)
         row.pop("excerpt_source",None)
+        row.pop("excerpt_via",None)
     if pending:
         raise ValueError("missing excerpt")
     for anchor in anchors:

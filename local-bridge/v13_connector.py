@@ -50,6 +50,8 @@ class Connector:
                     inner.validate(value)
                 identity.save(value)
 
+        if "auto_rooms" in self.desk.options and self.desk.pipeline is None:
+            raise ValueError("automatic review requires Magpie")
         pinned = Pinned()
         pinned.load()
         self.feed.check()

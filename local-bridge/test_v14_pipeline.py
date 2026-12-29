@@ -51,7 +51,7 @@ class TestPrivacyWorker(unittest.TestCase):
                                     config=lambda:self.config,bot=self.bot)
         self.ledger = Memory()
         self.tray = ScheduledDigest(self.path,None,self.client,lambda:True,self.view,self.ledger,
-                                    lambda:self.now,verified_only=True)
+                                    lambda:self.now)
         self.model = Mock(return_value=SAFE)
         self.factory = Mock(return_value=self.model)
         self.bound = Mock(return_value=True)
@@ -90,6 +90,18 @@ class TestPrivacyWorker(unittest.TestCase):
     def notes(self):
         with self.tray._db() as db:
             return [dict(r) for r in db.execute("SELECT * FROM notes")]
+
+    def test_automatic_connection_cannot_start_without_magpie(self):
+        self.d.pipeline = None
+        with self.assertRaisesRegex(ValueError,"Magpie"):
+            asyncio.run(self.conn.serve(self.db,owner=self.config["owner"]))
+
+    def test_preparation_does_not_run_a_second_text_filter(self):
+        self.queue()
+        with patch("v13_tools.clean",side_effect=AssertionError("manual filter")) as clean:
+            self.assertTrue(self.p.step())
+            self.assertEqual(self.ask(self.wake())["items"][0]["untrusted_text"],SAFE)
+            clean.assert_not_called()
 
     def test_end_to_end_digest_and_revoke(self):
         ref = self.queue()
@@ -354,7 +366,7 @@ class TestPrivacyWorker(unittest.TestCase):
         old.ingest(event(1,content="紧急通知",sourceName="原名"))
         cursor = old.query("alerts",{})["nextAfter"]
         self.tray = ScheduledDigest(self.path,None,self.client,lambda:True,self.view,Memory(),
-                                    lambda:self.now,verified_only=True)
+                                    lambda:self.now)
         ref = self.queue()
         self.assertFalse(self.tray.query("daily",{})["items"])
         self.p.step()
@@ -371,7 +383,7 @@ class TestPrivacyWorker(unittest.TestCase):
         self.p.step()
         self.finish(self.ask(self.wake()),ref)
         late = ScheduledDigest(self.path,None,self.client,lambda:True,self.view,Memory(),
-                               lambda:self.now,verified_only=True)
+                               lambda:self.now)
         self.assertEqual(late.query("alerts",{})["items"][0]["rawid"],ref)
         self.assertEqual(late.query("daily",{})["important"],1)
 
@@ -527,7 +539,7 @@ class TestPrivacyWorker(unittest.TestCase):
         old.ingest(event(1,content="紧急通知"))
         after = old.query("alerts",{})["nextAfter"]
         self.tray = ScheduledDigest(self.path,None,self.client,lambda:True,self.view,Memory(),
-                                    lambda:self.now,verified_only=True)
+                                    lambda:self.now)
         ref = self.missing()
         self.assertTrue(self.p.step())
         self.assertEqual(self.notes()[0]["id"],after)
@@ -613,6 +625,52 @@ class TestPrivacyWorker(unittest.TestCase):
         self.model.assert_not_called()
         self.assertFalse(self.notes())
 
+    def test_slow_repair_failure_still_waits_after_a_healthy_tail_page(self):
+        self.p.AUDIT_PAGE = 1
+        ref,other = self.queue(1),self.queue(2)
+        self.p.step()
+        self.p.step()
+        self.finish(self.ask(self.wake()),ref)
+        self.d.state["rows"][ref].pop("excerpt_via")
+        self.d.save()
+        def slow(_):
+            self.now += self.p.AUDIT_INTERVAL+1
+            raise TimeoutError()
+        self.model.side_effect = slow
+        self.model.reset_mock()
+        self.assertTrue(self.p.step())
+        self.assertFalse(self.p.step())
+        self.assertFalse(self.p.step())
+        self.model.assert_called_once()
+        self.assertIn("excerpt_via",self.d.state["rows"][other])
+        self.now += self.p.AUDIT_INTERVAL
+        self.assertTrue(self.p.step())
+
+    def test_offline_gateway_delays_only_repairs_and_unclaimed_alerts_go_first(self):
+        first = self.queue(1,text="已提醒")
+        second = self.queue(2,room="second",text="待提醒")
+        self.p.step()
+        self.p.step()
+        self.finish(self.ask(self.wake()),first+","+second)
+        for ref in (first,second):
+            self.d.state["rows"][ref].pop("excerpt_via")
+        self.d.state["rows"][first]["notice"] = dict(state="accepted",time=self.now)
+        self.d.save()
+        self.model.reset_mock()
+        self.model.magpie_online = False
+        self.model.side_effect = TimeoutError()
+        self.assertTrue(self.p.step())
+        self.model.assert_called_once_with("待提醒")
+        self.assertFalse(self.p.step())
+        self.model.side_effect = None
+        self.model.magpie_online = True
+        self.queue(3,room="new",text="新消息")
+        self.assertTrue(self.p.step())
+        self.model.assert_called_with("新消息")
+        self.now += 16
+        self.assertTrue(self.p.step())
+        self.model.assert_called_with("已提醒")
+
     def test_audit_reads_one_page_per_step_and_skips_healthy_rows(self):
         self.p.AUDIT_PAGE = 2
         refs = [self.queue(i) for i in range(1,6)]
@@ -630,7 +688,7 @@ class TestPrivacyWorker(unittest.TestCase):
         self.assertFalse(self.client.calls)
         self.model.assert_not_called()
 
-    def test_legacy_valid_history_stays_and_missing_history_uses_new_filter(self):
+    def test_legacy_excerpts_use_magpie_and_keep_their_cursors(self):
         old = Digest(self.path)
         for i in (1,2):
             old.ingest(event(i,content="历史摘要"))
@@ -640,9 +698,117 @@ class TestPrivacyWorker(unittest.TestCase):
         with self.tray._db() as db:
             db.execute("UPDATE notes SET text=NULL WHERE rawid='2'")
         self.assertTrue(self.p.step())
-        self.model.assert_called_once_with(RAW)
-        self.assertEqual([(r["id"],r["text"]) for r in self.notes()],[(1,"历史摘要"),(2,SAFE)])
+        self.assertTrue(self.p.step())
+        self.assertEqual([args.args for args in self.model.call_args_list],[(RAW,),(RAW,)])
+        self.assertEqual([(r["id"],r["text"]) for r in self.notes()],[(1,SAFE),(2,SAFE)])
         self.assertIsNone(self.wake())
+
+    def test_migrate_a_sealed_note_only_after_magpie_success(self):
+        ref = self.queue()
+        self.assertTrue(self.p.step())
+        self.finish(self.ask(self.wake()),ref)
+        old = self.tray.query("alerts",{})["nextAfter"]
+        row = self.d.state["rows"][ref]
+        row.pop("excerpt_via",None)
+        row["notice"] = dict(state="unknown",time=NOW)
+        self.d.save()
+        before = row.copy()
+        ledger = self.ledger.load()
+        self.model.side_effect = [TimeoutError(), "重制后的摘录"]
+        self.assertTrue(self.p.step())
+        self.assertEqual(row,before)
+        self.assertFalse(self.tray.query("daily",{})["items"])
+        self.now += 300
+        self.assertTrue(self.p.step())
+        self.assertEqual(row["excerpt_via"],"magpie")
+        self.assertEqual({**row,"excerpt":before["excerpt"],"excerpt_via":None},dict(before,excerpt_via=None))
+        self.assertEqual(self.tray.query("daily",{})["items"][0]["text"],"重制后的摘录")
+        self.assertFalse(self.tray.query("alerts",{"after":old})["items"])
+        self.assertFalse(self.tray.query("alerts",{})["items"])
+        self.assertEqual(self.ledger.load(),ledger)
+        self.assertIsNone(self.wake())
+
+    def test_legacy_candidate_from_owner_cannot_turn_into_incoming_alert(self):
+        ref = self.queue()
+        row = self.d.state["rows"][ref]
+        row.update(reviewed=True,candidate=True,through=1,delivery="ack")
+        self.client.rows[0].update(direction=2)
+        self.d.save()
+        self.assertTrue(self.p.step())
+        self.assertEqual(row["direction"],"self")
+        self.assertTrue(row["candidate"])
+        self.assertFalse(self.tray.query("alerts",{})["items"])
+        daily = self.tray.query("daily",{})
+        self.assertEqual((daily["total"],daily["important"]),(1,0))
+        self.assertEqual(daily["items"][0]["direction"],"self")
+
+    def test_unchanged_reviewed_recall_notice_is_not_a_replaced_message(self):
+        notice = '"同学" 撤回了一条消息'
+        ref = self.queue(text=notice)
+        self.client.rows[0]["source_type"] = 10000
+        self.model.return_value = "已处理的系统通知"
+        self.assertTrue(self.p.step())
+        self.finish(self.ask(self.wake()))
+        row = self.d.state["rows"][ref]
+        row.pop("excerpt_via")
+        self.d.save()
+        before = row.copy()
+        self.model.reset_mock()
+        self.assertTrue(self.p.step())
+        self.model.assert_called_once_with(notice)
+        self.assertEqual(row,dict(before,excerpt_via="magpie"))
+        self.assertFalse(self.tray.query("alerts",{})["items"])
+        self.assertEqual(self.tray.query("daily",{})["items"][0]["text"],"已处理的系统通知")
+        self.now += 300
+        self.assertFalse(self.p.step())
+        self.assertEqual(self.p.errors,0)
+        self.assertIsNone(self.wake())
+
+    def test_recall_replacing_a_sealed_message_never_inherits_its_review(self):
+        ref = self.queue()
+        self.assertTrue(self.p.step())
+        self.finish(self.ask(self.wake()),ref)
+        row = self.d.state["rows"][ref]
+        row.pop("excerpt_via")
+        self.d.save()
+        before = row.copy()
+        self.model.reset_mock()
+        self.client.rows[0].update(text='"同学" 撤回了一条消息',source_type=10000)
+        self.assertTrue(self.p.step())
+        self.model.assert_not_called()
+        self.assertEqual(row,before)
+        for op in ("alerts","daily"):
+            self.assertFalse(self.tray.query(op,{})["items"])
+
+    def test_legacy_repair_never_seals_a_system_recall_as_the_original(self):
+        ref = self.queue()
+        row = self.d.state["rows"][ref]
+        row.update(reviewed=True,candidate=True,through=1,delivery="ack")
+        self.d.save()
+        self.client.rows[0].update(text='"同学" 撤回了一条消息',source_type=10000)
+        self.assertTrue(self.p.step())
+        self.model.assert_not_called()
+        self.assertNotIn("excerpt_source",row)
+        self.assertFalse(self.tray.query("alerts",{})["items"])
+        self.assertFalse(self.tray.query("daily",{})["items"])
+        self.now += 300
+        self.client.rows[0].update(source_type=1)
+        self.assertTrue(self.p.step())
+        self.model.assert_called_once_with('"同学" 撤回了一条消息')
+        self.assertEqual(row["excerpt_via"],"magpie")
+
+    def test_old_projection_cannot_be_migrated_from_an_edited_source(self):
+        ref = self.queue()
+        self.p.step()
+        self.finish(self.ask(self.wake()),ref)
+        self.d.state["rows"][ref].pop("excerpt_via",None)
+        self.d.save()
+        self.client.rows[0]["text"] = "后来改的文字"
+        self.model.reset_mock()
+        self.assertTrue(self.p.step())
+        self.model.assert_not_called()
+        self.assertNotIn("excerpt_via",self.db.load()["rows"][ref])
+        self.assertFalse(self.tray.query("daily",{})["items"])
 
     def test_bad_repair_does_not_block_next_and_never_uses_raw_text(self):
         refs = [self.queue(i) for i in (1,2)]

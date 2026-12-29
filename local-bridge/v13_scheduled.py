@@ -1,31 +1,24 @@
 """V14 read model for the existing alerts and daily consumers."""
 import threading
 import time
-from copy import copy
 from datetime import datetime
+from itertools import chain
 
 from alpha_client import AlphaError
 from digest import Digest, DAY
 from echo_filter import fingerprint
-from extensions import _rows, _stamp, _TOOLS, _validate
+from extensions import _TOOLS, _validate
 from release_policy import key
 from release_runtime import Sealed, secure_folder
 from v13_pair import ROOT
-from v13_feed import identifier, revoked, scoped
+from v13_feed import identifier, scoped
 from v13_review import TTL
-from v13_tools import clean, in_room
 from v14_scope import base_policy, room_start
 from v13_delivery import candidate_allowed, delivery_cutoff, reserved
 
 
 def unavailable():
     raise AlphaError("REVIEW_UNAVAILABLE")
-
-
-def permit(conf, account, bot, room):
-    return (isinstance(room,str) and room and room!=account and fingerprint(room)!=bot
-            and fingerprint(room) not in conf.get("excluded",())
-            and (room in conf["rooms"] or conf.get("future") is True))
 
 
 class View:
@@ -100,7 +93,7 @@ class View:
 
 class ScheduledDigest(Digest):
     """Keep stable V5 wire fields. Assign a cursor when a decision is ready, not at arrival."""
-    rules = ()  # Keyword matching is never an automatic fallback.
+    verified_only = True
 
     @classmethod
     def open_live(cls,path,echo,client,check):
@@ -111,18 +104,14 @@ class ScheduledDigest(Digest):
         view = View(ROOT,client.account,echo.room_hash)
         view.timing = Evidence(ROOT)
         ledger = Sealed(ROOT/("scheduled-"+fingerprint(client.account)[:24]+".dpapi"))
-        return cls(path,echo,client,check,view,ledger,verified_only=True)
+        return cls(path,echo,client,check,view,ledger)
 
-    def __init__(self,path,echo,client,check,view,ledger,now=time.time,*,verified_only=False):
-        self.verified_only = verified_only
-        self.client,self.check,self.view,self.ledger,self.now = client,check,view,ledger,now
-        self.reader = copy(client)
-        self.reader.timeout = 4
+    def __init__(self,path,echo,client,check,view,ledger,now=time.time):
+        self.client,self.view,self.ledger,self.now = client,view,ledger,now
         self.lock = threading.RLock()
         self.ready = False
         self.last = None
         self.withdraw_epoch = 0  # Odd while the single tray stream applies a revoke.
-        self.last_repair = {}
         self.review_status = dict(reviewSource="waiting",release="14",delivery="scheduled")
         super().__init__(path,echo)
         self._ensure_ledger()
@@ -141,7 +130,7 @@ class ScheduledDigest(Digest):
         self.cursor = existing
 
     def ingest(self,event):
-        # Revokes also remove earlier excerpts. New text uses the same filter as the review path.
+        # Only the resident writes new excerpts. The tray can still remove withdrawals.
         if event.get("accountId",self.client.account)!=self.client.account:
             return False
         if event.get("event")=="message.revoke":
@@ -161,20 +150,6 @@ class ScheduledDigest(Digest):
                     self.withdraw_epoch += 1
             except (TypeError,ValueError):
                 return False
-        if self.verified_only or event.get("event")!="message.new":
-            return False
-        try:
-            identifier(event)
-            p = self.view.config()
-            room = event.get("sessionId")
-            scoped(event,self.client.account,room)
-            if not permit(p,self.client.account,self.view.bot,room) or int(event["timestamp"])<room_start(p,room):
-                return False
-            body = clean(event.get("content"),4096)
-            if body:
-                super().ingest(dict(event,content=body))
-        except (KeyError,TypeError,ValueError,AlphaError):
-            return False
         return False
 
     def _snapshot(self):
@@ -202,42 +177,6 @@ class ScheduledDigest(Digest):
             decisions[(room,r["raw"],r["ts"])] = (candidate,r["seq"])
         return p,s,decisions
 
-    def _repair_one(self,db,decisions):
-        # Recover one reviewed excerpt per poll, important items first. Query
-        # the local index once even when thousands of rows have been reviewed.
-        now = self.now()
-        if not decisions:
-            return
-        present = {row[0] for row in db.execute("SELECT rawid FROM notes")}
-        missing = [k for k in decisions if k[1] not in present and self._review_id(k[0],k[1]) not in present and
-                   (decisions[k][0] or k[2]>=self.cursor["start"]) and self.last_repair.get(k,0)<=now]
-        for anchor in sorted(missing,key=lambda k:not decisions[k][0]):
-            room,raw,ts = anchor
-            if db.execute("SELECT 1 FROM withdrawn WHERE rawid=?",(raw,)).fetchone():
-                continue
-            self.last_repair = {k:t for k,t in self.last_repair.items() if t>now}
-            self.last_repair[anchor] = now+60
-            if self.check() is False or self.reader.account!=self.client.account:
-                unavailable()
-            result = self.reader.query("messages",dict(talker=room,start=ts*1000,end=ts*1000+999,
-                                                        limit=50,offset=0,media=False))
-            if self.check() is False:
-                unavailable()
-            scoped(result,self.client.account,room)
-            rows = _rows(result,"messages")
-            if len(rows)>50:
-                unavailable()
-            matches = [x for x in rows if identifier(x)==raw]
-            if len(matches)!=1:
-                return
-            m = matches[0]
-            scoped(m,self.client.account,room)
-            if (not revoked(m) and in_room(m,room) and m.get("username",room)==room
-                    and _stamp(m)//1000==ts):
-                self.ingest(dict(event="message.new",accountId=self.client.account,sessionId=room,
-                                 rawid=raw,timestamp=ts,content=m.get("text",m.get("content"))))
-            return
-
     @staticmethod
     def _matches(note,row,salt,ref):
         # id here is the original SQLite cursor, never the scheduled alert ID.
@@ -260,10 +199,9 @@ class ScheduledDigest(Digest):
                 row = s["rows"][ref]
                 if raw in withdrawn:
                     continue
-                note = notes.get(token if "excerpt" in row else raw)
-                if note and note["id"]!=self.hidden_id and (
-                        self._matches(note,row,s["salt"],ref) if "excerpt" in row else
-                        note["talker"]==room and note["timestamp"]==ts and note["has_body"]):
+                note = notes.get(token)
+                if (note and note["id"]!=self.hidden_id and row.get("excerpt_via")=="magpie"
+                        and self._matches(note,row,s["salt"],ref)):
                     verified.append((ref,(room,raw,ts)))
         if not verified:
             return False
@@ -279,9 +217,6 @@ class ScheduledDigest(Digest):
             with self.lock:
                 epoch = self.withdraw_epoch
                 p,s,decisions = self._snapshot()
-                if not self.verified_only:
-                    with self._db() as db:
-                        self._repair_one(db,decisions)
                 active = {key(*k):k for k,v in decisions.items() if v[0] and k[2]>=self.cursor["start"]
                           and not reserved(s["rows"][key(s["salt"],k[0],k[1])[:32]],self.now())}
                 fresh = [] if self.last is None else [k for t,k in active.items()
@@ -316,11 +251,13 @@ class ScheduledDigest(Digest):
         # New notes contain only aliases and opaque IDs. Resolve them using the
         # authorized decision snapshot, never an alias supplied by a caller.
         self.review_refs = {}
+        automatic = op in ("alerts","daily","context")
+        self.legacy_ids = {}
         sealed_ids = {r["excerpt_id"] for r in s["rows"].values() if r.get("excerpt_id") is not None}
         anchors = {self._review_id(room,raw):(room,raw) for room,raw,_ in decisions}
-        withdrawn = set()
+        self.withdrawn = withdrawn = set()
         if db.execute("SELECT 1 FROM main.withdrawn LIMIT 1").fetchone():
-            ids = [raw for _,raw,_ in decisions]
+            ids = [r["raw"] for r in s["rows"].values() if r["op"]=="message.new"]
             for start in range(0,len(ids),500):
                 page = ids[start:start+500]
                 withdrawn.update(r[0] for r in db.execute(
@@ -330,6 +267,9 @@ class ScheduledDigest(Digest):
             if type(raw) is not str or type(ts) is not int:
                 continue
             token = raw if raw.startswith("~") else None
+            # A pre-upgrade note may change to an opaque token before its recheck commits.
+            if op=="alerts" and idx<=base and idx!=self.hidden_id and ts>=now-DAY:
+                self.legacy_ids[(room,raw,ts)] = idx
             if token:
                 if token not in anchors or room!=name:
                     continue
@@ -342,15 +282,17 @@ class ScheduledDigest(Digest):
             anchor = (room,raw,ts)
             ref = key(s["salt"],room,raw)[:32]
             prior = s["rows"].get(ref,{})
+            if automatic and (not token or prior.get("excerpt_via")!="magpie"):
+                continue
             if token:
                 if anchor not in decisions or not self._matches(row,prior,s["salt"],ref):
                     continue
                 self.review_refs[token] = ref
             elif "excerpt" in prior:
                 continue  # A sealed anchor can never fall back to a plain note.
-            elif self.verified_only and prior and not prior.get("reviewed"):
+            elif prior and not prior.get("reviewed"):
                 continue
-            if op=="alerts" and reserved(prior,now):
+            if op=="alerts" and (ts<now-DAY or reserved(prior,now)):
                 known.add(anchor)
                 continue
             if idx<=base:
@@ -370,7 +312,7 @@ class ScheduledDigest(Digest):
             known.add(anchor)
             important,_ = decisions[anchor]
             if op=="alerts":
-                if not important or ts<now-DAY:
+                if not important:
                     continue
                 token = key(*anchor)
                 if token not in issued:
@@ -388,43 +330,55 @@ class ScheduledDigest(Digest):
         db.execute("""CREATE TEMP VIEW notes AS
             SELECT p.out_id AS id,n.rawid,n.talker,n.name,n.sender,n.timestamp,n.day,n.text,p.label AS category
             FROM main.notes n JOIN projection p ON p.original=n.id""")
-        missing = any(k not in known and (v[0] or op in ("daily","recent"))
-                      and k[2]>=ledger["start"] for k,v in decisions.items())
+        # A tray-only withdrawal leaves the decision unconfirmed, but must not hold later IDs.
+        self.missing = {k for k,v in decisions.items() if k not in known
+                        and (v[0] or op in ("daily","recent","context"))
+                        and (automatic or k[2]>=ledger["start"])
+                        and (op!="alerts" or k[2]>=now-DAY and not reserved(
+                            s["rows"][key(s["salt"],k[0],k[1])[:32]],now))}
         # unknown counts historical wake attempts, including batches later
         # completed under a fresh ticket. Daily checks its own date in query().
         pending = [r for r in s["rows"].values() if not r.get("reviewed")]
         unresolved = any(r.get("delivery")=="unknown" or r.get("rechecking_wake")
                          for r in pending)
         return dict(reviewSource="scheduled",pending=len(pending),
-                    incomplete=bool(missing or s["gaps"] or s["trimmed"] or op!="daily" and unresolved))
+                    incomplete=bool(s["gaps"] or s["trimmed"] or op!="daily" and (self.missing or unresolved)))
 
     def _alert_page(self,after,page):
         # An earlier page may have been lost, or issued by an older reader.
         # Never advance past an unconsumed ID while its decision is reopened.
         ledger = self.cursor
         high = ledger["high"]
-        if page["pending"] and after<high and page["items"]:
+        if (page["pending"] or page["incomplete"]) and after<high and page["items"]:
             p,s,_ = self.snapshot
             aliases = {"r"+str(i+1):room for i,room in enumerate(p["rooms"]+s.get("new_rooms",[]))}
             now = int(self.now())
             stop = page["nextAfter"]+1
             for row in s["rows"].values():
-                if ("checked" not in row or row.get("reviewed") or row["op"]!="message.new"
-                        or row["ts"]<now-DAY or reserved(row,now)):
+                if (row["op"]!="message.new" or row["ts"]<now-DAY or reserved(row,now)
+                        or row["raw"] in self.withdrawn):
                     continue
-                token = key(aliases[row["room"]],row["raw"],row["ts"])
+                anchor = (aliases[row["room"]],row["raw"],row["ts"])
+                if row.get("reviewed"):
+                    if anchor not in self.missing:
+                        continue
+                elif "checked" not in row:
+                    continue
+                token = key(*anchor)
                 old = ledger["issued"].get(token)
                 # Sealed excerpts already present when the ledger was created
                 # retain their physical IDs and are never added to issued.
-                index = row.get("excerpt_id")
-                if not old and not ("excerpt" in row and type(index) is int and 0<index<=ledger["base"]):
+                index = old[0] if old else row.get("excerpt_id")
+                if index is None:
+                    masked = (row["room"],self._review_id(*anchor[:2]),row["ts"])
+                    index = self.legacy_ids.get(masked,self.legacy_ids.get(anchor))
+                if type(index) is not int or not old and index>ledger["base"]:
                     continue
-                index = old[0] if old else index
                 if after<index<stop:
                     page["incomplete"] = True
                     # An ambiguous wake or an exhausted review cannot recover
                     # automatically. Do not stall unrelated rooms behind it.
-                    if (row.get("unresolved") or row.get("delivery")=="unknown"
+                    if not row.get("reviewed") and (row.get("unresolved") or row.get("delivery")=="unknown"
                             or row.get("delivery")=="ack" and row.get("attempts",0)>=2
                             and now>=row.get("attempted",0)+TTL):
                         continue
@@ -453,7 +407,7 @@ class ScheduledDigest(Digest):
             raise ValueError("invalid review context")
         p,s,_ = self.snapshot
         row = s["rows"].get(ref)
-        if (not row or row["room"]!=alias or "excerpt" not in row or not self.verified_only
+        if (not row or row["room"]!=alias or row.get("excerpt_via")!="magpie"
                 or p["account"]!=fingerprint(self.client.account)):
             unavailable()
         # Apply V5 window fields to verified notes only. With no page requested
@@ -478,7 +432,7 @@ class ScheduledDigest(Digest):
         return dict(found=True,items=items,source="review",partial=True,
                     contextScope="仅同聊已核实的脱敏摘录，指定分页时从最新记录取页，按时间升序展示。可能缺少待审、撤回和非文字内容。",**extra)
 
-    def _confirm_page(self,items):
+    def _confirm_page(self,items,op):
         # The tray can see a revoke before the resident updates the journal.
         # Recheck only the returned rows, after re-reading the grant and journal.
         p,s,_ = self.snapshot
@@ -487,7 +441,9 @@ class ScheduledDigest(Digest):
         if not items:
             return
         tokens = [i["rawid"] for i in items if i["rawid"].startswith("~")]
-        if any(t not in self.review_refs for t in tokens):
+        if (any(t not in self.review_refs for t in tokens)
+                or op in ("alerts","daily","context") and (len(tokens)!=len(items) or any(
+                    s["rows"][self.review_refs[t]].get("excerpt_via")!="magpie" for t in tokens))):
             unavailable()
         rawids = [s["rows"][self.review_refs[t]]["raw"] for t in tokens]
         rawids.extend(i["rawid"] for i in items if i["rawid"] not in self.review_refs)
@@ -500,7 +456,7 @@ class ScheduledDigest(Digest):
                 unavailable()
             ref = self.review_refs.get(item["rawid"])
             if not ref:
-                continue  # Legacy notes have no sealed reference.
+                continue  # Local manual history only.
             row = s["rows"][ref]
             if not self._matches(note,row,s["salt"],ref) or note["text"]!=item["text"]:
                 unavailable()
@@ -510,7 +466,7 @@ class ScheduledDigest(Digest):
         # heartbeat/poll lock free, and never replay a query after cursor work.
         pinned = None
         wait = getattr(self.view,"wait_reconnect",None)
-        if stop is not None and op in ("alerts","daily") and self.verified_only and wait is not None:
+        if stop is not None and op in ("alerts","daily") and wait is not None:
             pinned = wait(stop)
         with self.lock:
             epoch = self.withdraw_epoch
@@ -522,25 +478,25 @@ class ScheduledDigest(Digest):
                 result = self._context(params) if op=="context" else super().query(op,params)
                 if op=="alerts":
                     self._alert_page(params.get("after",0),result)
-                elif op=="daily" and result["pending"] and any(
-                        not row.get("reviewed") and row["op"]=="message.new"
-                        and datetime.fromtimestamp(row["ts"]).date().isoformat()==result["date"]
-                        for row in s["rows"].values()):
-                    result["incomplete"] = True
+                elif op=="daily" and (result["pending"] or self.missing):
+                    unavailable_times = (r["ts"] for r in s["rows"].values()
+                                         if not r.get("reviewed") and r["op"]=="message.new")
+                    if any(datetime.fromtimestamp(ts).date().isoformat()==result["date"]
+                           for ts in chain(unavailable_times,(k[2] for k in self.missing))):
+                        result["incomplete"] = True
                 latest,state = self.view.read()
                 if (p!=latest or state["binding"]!=s["binding"] or state["seq"]!=s["seq"]
                         or state["rows"]!=s["rows"] or state["gaps"]!=s["gaps"]
                         or state["trimmed"]!=s["trimmed"] or state.get("coverage")!=s.get("coverage")):
                     unavailable()
-                if self.verified_only:
-                    self._confirm_page(result["items"])
+                self._confirm_page(result["items"],op)
                 if epoch!=self.withdraw_epoch or epoch%2:
                     unavailable()
                 for item in result["items"]:
                     if item["rawid"] in self.review_refs:
                         item["rawid"] = self.review_refs[item["rawid"]]
                         item["direction"] = s["rows"][item["rawid"]].get("direction","unknown")
-                result["coverage"] = ("沿用切换前的历史记录。alerts 只补未交给即时通道的线索，回执不明不重发。日报照常汇总。"
+                result["coverage"] = ("自动补查和日报只含经喜鹊处理的已核验摘录。alerts 只补未交给即时通道的线索，回执不明不重发。"
                                       "direction=self 是本人发言，unknown 是方向未核实，只作上下文，不当作外部通知。请勿根据提问推断结论。"
                                       "新增由琉璃审阅，待判、敏感内容、漏收及断线可能造成缺口。"
                                       "用 wechat.chat.get_message_around 的 username=talker、anchor_id=rawid "
@@ -550,3 +506,4 @@ class ScheduledDigest(Digest):
                 self.snapshot = None
                 self.review_refs = None
                 self.proposed = None
+                self.legacy_ids = self.missing = self.withdrawn = None

@@ -43,6 +43,7 @@ b,strong{font-weight:600;font-variant-numeric:tabular-nums}
 footer{padding:3px 4px;font-size:12px}
 .primary{background:#145ce9;color:#fff;border:none;margin-top:16px}
 .primary:hover{background:#0949ca;color:#fff}
+fieldset{min-width:0;margin:0;padding:0;border:0}
 .line{align-items:flex-start;background:var(--bg);padding:12px 14px;border-radius:12px;margin-top:10px}
 .line code{min-width:0;overflow-wrap:anywhere;user-select:all;font:13px/1.6 Consolas,monospace}
 .line button{flex-shrink:0;font-size:13px;padding:4px 10px}

@@ -14,7 +14,7 @@ from digest import Digest
 from echo_filter import fingerprint
 from release_policy import key
 from test_release6 import Memory, profile
-from test_v13 import Fake, ROOM, NOW, event
+from test_v13 import Fake, ROOM, NOW, event, message
 from v13_local import policy
 from v13_resident import make
 from v13_scheduled import ScheduledDigest
@@ -86,6 +86,7 @@ class RollbackCases(unittest.TestCase):
             alias,sender = row["room"],"a"*16
             text,row["excerpt_id"] = self.history._store_review(room,str(num),ts,alias,sender,"虚构摘录"+str(num),lambda:True)
             row["excerpt"] = key(self.s["salt"],ref,ts,alias,sender,text)
+            row["excerpt_via"] = "magpie"
         self.before = self.old,self.prior,self.start
         self.current = self.p,self.s,self.ledger
 
@@ -105,12 +106,42 @@ class RollbackCases(unittest.TestCase):
         self.addCleanup(conn.close)
         conn.desk.scheduled = True
         self.d = conn.desk
+        self.feed = conn.feed
         self.assertEqual(self.d.binding,self.prior["binding"])
         self.assertEqual(self.d.by_alias,{"r1":ROOM,"r2":"another","r3":"auto","r4":"after"})
         view = SimpleNamespace(read=lambda:(plan.policy,db.load()),config=lambda:plan.policy,bot=self.bot)
         ledger = Memory(roundtrip(plan.ledger))
         self.open_reader = lambda:self.Reader(self.path,None,self.client,lambda:True,view,ledger,lambda:NOW)
         return self.open_reader()
+
+    def automated(self,plan):
+        reader = self.legacy(plan)
+        if self.legacy_reader is ScheduledDigest:
+            from v14_pipeline import Pipeline
+            self.assertFalse(reader.query("alerts",{})["items"])
+            self.assertFalse(reader.query("daily",{})["items"])
+            self.assertEqual(reader.query("recent",{})["count"],7)
+            self.feed.live = True
+            pipeline = self.d.pipeline = Pipeline(self.feed,plan.policy,self.path,lambda:True)
+            self.addCleanup(pipeline.reader.media.close)
+            rows = self.d.state["rows"]
+            self.client.rows = [message(r["raw"],talker=self.d.by_alias[r["room"]],sent_at_unix_ms=r["ts"]*1000)
+                                for r in rows.values()]
+            with patch.object(pipeline,"_digest",return_value=self.history), \
+                    patch("v14_magpie.exchange",return_value="重制摘录") as gate:
+                # One pending message takes priority over the six restored reviews.
+                for _ in rows:
+                    self.assertTrue(pipeline.step())
+                self.assertEqual(gate.call_count,7)
+                self.assertEqual([r["raw"] for r in rows.values() if not r.get("reviewed")],["2"])
+                self.assertEqual(pipeline.errors,0)
+                self.assertEqual(sum(r.get("excerpt_via")=="magpie" for r in rows.values()),6)
+            self.assertEqual(len(self.client.calls),14)
+            self.client.calls.clear()
+        return reader
+
+    def ids(self,*nums):
+        return [self.refs[n] if self.legacy_reader is ScheduledDigest else str(n) for n in nums]
 
     def test_fallback_positive_cursor_immediate_never_replayed_and_daily_intact(self):
         plan = self.plan()
@@ -119,20 +150,21 @@ class RollbackCases(unittest.TestCase):
         self.assertEqual(plan.ledger["high"],2)
         self.assertEqual(plan.ledger["issued"][key("previous")],[2,NOW-370])
         self.assertEqual(plan.journal["rows"][self.refs[7]]["notice"]["state"],"fallback")
-        reader = self.legacy(plan)
+        reader = self.automated(plan)
         alerts = reader.query("alerts",{"after":2,"limit":1})
-        self.assertEqual([(x["rawid"],x["id"]) for x in alerts["items"]],[("6",3)])
+        self.assertEqual([(x["rawid"],x["id"]) for x in alerts["items"]],[(self.ids(6)[0],3)])
         self.assertTrue(alerts["hasMore"])
         page = reader.query("alerts",{"after":alerts["nextAfter"]})
-        self.assertEqual([(x["rawid"],x["id"]) for x in page["items"]],[("7",4)])
+        self.assertEqual([(x["rawid"],x["id"]) for x in page["items"]],[(self.ids(7)[0],4)])
         reader = self.open_reader()
         self.assertEqual(reader.query("alerts",{"after":4})["items"],[])
-        self.assertEqual([x["rawid"] for x in reader.query("alerts",{})["items"]],["1","6","7"])
+        old = [] if self.legacy_reader is ScheduledDigest else ["1"]
+        self.assertEqual([x["rawid"] for x in reader.query("alerts",{})["items"]],old+self.ids(6,7))
         with self.assertRaises(ValueError):
             reader.query("alerts",{"after":-1})
         daily = reader.query("daily",dict(date=date.fromtimestamp(NOW).isoformat()))
-        self.assertEqual((daily["total"],daily["important"]),(7,6))
-        self.assertEqual({x["rawid"] for x in daily["items"]},{"1","4","5","6","7","8","9"})
+        self.assertEqual((daily["total"],daily["important"]),(6+len(old),5+len(old)))
+        self.assertEqual({x["rawid"] for x in daily["items"]},set(old+self.ids(4,5,6,7,8,9)))
         self.assertEqual(reader.query("recent",{})["count"],7)
         self.assertEqual(reader.query("memory",{})["count"],6)
         self.assertEqual(self.client.calls,[])
@@ -142,15 +174,15 @@ class RollbackCases(unittest.TestCase):
         plan = self.plan()
         original = deepcopy(plan.ledger)
         plan.ledger.update(self.ledger)
-        reader = self.legacy(plan)
+        reader = self.automated(plan)
         replay = [x["rawid"] for x in reader.query("alerts",{"after":2})["items"]]
         if self.legacy_reader is ScheduledDigest:
-            self.assertEqual(replay,["6","7"])
+            self.assertEqual(replay,self.ids(6,7))
         else:
             self.assertEqual(replay,["4","5","6","7","9"])
         reader.ledger.save(original)
         restored = self.open_reader()
-        self.assertEqual([x["rawid"] for x in restored.query("alerts",{"after":2})["items"]],["6","7"])
+        self.assertEqual([x["rawid"] for x in restored.query("alerts",{"after":2})["items"]],self.ids(6,7))
 
     def test_scope_ref_checkpoint_and_floor_reconciliation(self):
         self.s.update(water={key("skip"):NOW-150,key("after"):NOW-165},
@@ -175,6 +207,7 @@ class RollbackCases(unittest.TestCase):
         self.assertEqual(s["review_floors"],{"legacy":0,"r2":1,"r4":3})
         self.assertEqual(s["rows"][self.refs[4]]["room"],"r4")
         self.assertNotIn(self.refs[3],s["rows"])
+        self.assertFalse(any("excerpt_via" in r for r in s["rows"].values()))
         for k in ("scope","cursor","seq","salt","receipts","unknown","sent"):
             self.assertEqual(s[k],self.s[k])
         plan.journal["rows"][self.refs[4]]["notice"]["state"] = "unknown"
@@ -264,8 +297,8 @@ class RollbackCases(unittest.TestCase):
         self.ledger.update(deepcopy(plan.ledger))
         rerun = self.plan()
         self.assertEqual(rerun,plan)
-        reader = self.legacy(plan)
-        self.assertEqual([x["rawid"] for x in reader.query("alerts",{"after":3})["items"]],["7"])
+        reader = self.automated(plan)
+        self.assertEqual([x["rawid"] for x in reader.query("alerts",{"after":3})["items"]],self.ids(7))
         self.assertEqual(reader.cursor["high"],4)
         self.assertEqual(reader.cursor["issued"][key("auto","6",ts)],[3,ts])
 

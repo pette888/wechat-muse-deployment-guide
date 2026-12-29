@@ -10,6 +10,7 @@ from echo_filter import fingerprint
 from extensions import _stamp
 from release_policy import key
 from v6_vault import private_dir
+from v13_delivery import reserved
 from v13_tools import Queries, in_room
 from v14_scope import room_start
 
@@ -46,7 +47,7 @@ class Pipeline:
         self.audit,self.repairs,self.audit_after = deque(),deque(),0
         self.withdrawals = OrderedDict((ref,r["seq"]) for ref,r in self.d.state["rows"].items()
                                        if r["op"]=="message.revoke" and "original_ts" in r)
-        self.withdraw_after = 0
+        self.withdraw_after = self.repair_after = 0
         self.processed = self.errors = self.cooldown = 0
         self.retired = 0
         self.failures = dict.fromkeys(self.FAILURE_STAGES,0)
@@ -139,7 +140,7 @@ class Pipeline:
         # The maintenance thread must not write to the privacy thread's lookup.
         reader = copy(self.reader)
         reader.lookup = {}
-        view = reader.project(room,original)
+        view = reader.project(room,original,metadata_only=True)
         if not view or view["ref"]!=ref:
             return False
         proof = self._content(room,original,view)[1]
@@ -223,7 +224,7 @@ class Pipeline:
                 self.cache.pop(ref,None)
                 raise ValueError("unprepared")
             view["untrusted_text"] = hit[2] or None
-            if any(mark in hit[2] for mark in ("［长文中段已省略","［长字符串已隐藏］",
+            if any(mark in hit[2] for mark in ("［长文中段已省略",
                                                "［非文字内容已隐藏］","［卡片节选］")):
                 view["partial"] = True
             return hit[3]
@@ -297,10 +298,14 @@ class Pipeline:
         self._current(ref,row,room,epoch)
         self.reader.verify(room,row["room"])
         target = self.reader.locate(room,row)
-        view = self.reader.project(room,target)
+        view = self.reader.project(room,target,metadata_only=True)
         if not view or view["ref"]!=ref or view["time"]!=row["ts"]:
             raise ValueError("changed anchor")
         text,signature = self._content(room,target,view)
+        # A recall notice may itself be the original, reviewed system message.
+        if (row.get("reviewed") and self.recall_message(target,text)
+                and row.get("excerpt_source")!=key(self.d.state["salt"],signature)):
+            raise ValueError("withdrawn source")
         # Before the direction fix, a distinct Alpha account selector made
         # some sent rows hash as 'other'. Only repair an unchanged, already
         # sealed legacy excerpt. Never accept the old hash on a live review.
@@ -310,7 +315,7 @@ class Pipeline:
                 and view["sender"]!=self.reader.pseudonym(room,self.d.account)
                 and not {"is_self","isSelf"}.intersection(target)):
             legacy = self._content(room,target,dict(view,direction="other"))[1]
-        return text,signature,view["sender"] or "",legacy
+        return text,signature,view["sender"] or "",legacy,view["direction"]
 
     def _digest(self):
         private_dir(self.path.parent)
@@ -331,8 +336,13 @@ class Pipeline:
                 if now<self.audit_after:
                     return
                 self.audit_after = now+self.AUDIT_INTERVAL
-                self.audit.extend(sorted((ref for ref,r in rows.items() if r.get("reviewed")),
-                    key=lambda ref:(not rows[ref].get("candidate"),-rows[ref]["ts"])))
+                clock = d.clock()
+                def priority(ref):
+                    r = rows[ref]
+                    if r.get("candidate") and r["ts"]>=clock-DAY and not reserved(r,clock):
+                        return (0,r["ts"])
+                    return (1,-r["ts"])
+                self.audit.extend(sorted((ref for ref,r in rows.items() if r.get("reviewed")),key=priority))
             page = []
             for _ in range(min(len(self.audit),self.AUDIT_PAGE)):
                 ref = self.audit.popleft()
@@ -351,12 +361,8 @@ class Pipeline:
             if raw in withdrawn:
                 continue
             note = notes.get(token)
-            old = notes.get(raw)
             day = datetime.fromtimestamp(ts).date().isoformat()
-            if ("excerpt" not in r and old and old["talker"]==room and old["timestamp"]==ts
-                    and old["day"]==day and old["has_body"]):
-                continue  # Preserve existing V5 history and its cursor.
-            if (note and note["talker"]==note["name"]==alias and note["timestamp"]==ts
+            if (r.get("excerpt_via")=="magpie" and note and note["talker"]==note["name"]==alias and note["timestamp"]==ts
                     and note["day"]==day
                     and note["expiry"]==ts+7*DAY and type(note["text"]) is str and type(note["sender"]) is str
                     and r.get("excerpt_id")==note["id"]
@@ -374,7 +380,7 @@ class Pipeline:
             raise ValueError("changed device")
         if repair:
             current()
-        text,signature,sender,legacy = self._locate(ref,row,room,epoch)
+        text,signature,sender,legacy,direction = self._locate(ref,row,room,epoch)
         current()
         salt = self.d.state["salt"]
         proof = key(salt,signature)
@@ -413,7 +419,7 @@ class Pipeline:
                 current()
             if repair:
                 candidate = digest._review_excerpt(filtered)
-                if not candidate or ("excerpt" in row and
+                if not candidate or (row.get("excerpt_via")=="magpie" and
                         row["excerpt"]!=key(salt,ref,row["ts"],row["room"],sender,candidate)):
                     raise ValueError("different projection")
             excerpt,idx = digest._store_review(room,row["raw"],row["ts"],row["room"],sender,
@@ -422,11 +428,12 @@ class Pipeline:
         with self.d.lock:
             current()
             if repair:
-                # An old review may lack a seal. Do not change any decision,
-                # delivery fields, evidence cache, or the alert ledger.
-                if "excerpt" not in row:
+                # Rebuild from the authorized source without reopening review or delivery.
+                if row.get("excerpt_via")!="magpie":
                     restored = self.d.state["rows"][ref]
                     restored["excerpt"],restored["excerpt_source"],restored["excerpt_id"] = seal
+                    restored["excerpt_via"] = "magpie"
+                    restored.setdefault("direction",direction)
                     self.d.save()
                 self.processed += 1
                 return
@@ -449,6 +456,8 @@ class Pipeline:
                 return False
             job = self._next()
         repair = not job
+        if repair and self.timer()<self.repair_after:
+            return False
         self.phase = "source"
         try:
             if repair and not self.repairs:
@@ -471,7 +480,9 @@ class Pipeline:
                     # Revisit on the next audit. Never back off a live correction.
                     if not job:
                         self.audit.clear()
-                        self.audit_after = self.timer()+self.AUDIT_INTERVAL
+                    self.audit_after = self.timer()+self.AUDIT_INTERVAL
+                    if self.phase=="model" and getattr(self.model,"magpie_online",None) is False:
+                        self.repair_after = self.timer()+15
                     self._failed("repair")
                     return bool(job)
                 if self.d.state["rows"].get(ref,{}).get("op")=="message.revoke":

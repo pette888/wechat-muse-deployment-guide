@@ -18,6 +18,7 @@ from test_v13 import Fake, event, message, ROOM, NOW, ACK
 from v13_local import policy
 from v13_resident import make, snapshot
 from v13_scheduled import ScheduledDigest, View
+from v14_pipeline import Pipeline
 
 
 class ScopedFake(Fake):
@@ -27,43 +28,14 @@ class ScopedFake(Fake):
         return out
 
 
-class Scheduled(unittest.TestCase):
-    def setUp(self):
-        temp = TemporaryDirectory()
-        self.addCleanup(temp.cleanup)
-        self.root = Path(temp.name)
-        timer = patch("time.time",return_value=NOW)
-        timer.start()
-        self.addCleanup(timer.stop)
-        self.client = ScopedFake()
-        self.rec = profile()
-        self.bot = fingerprint("return")
-        self.config = policy(self.rec,self.client,self.bot,[ROOM],True,NOW,
-                             future=True,excluded=[fingerprint("excluded")])
-        self.db,self.cursors = Memory(),Memory()
-        self.c = make(self.client,self.bot,self.config,self.rec,self.db,lambda:True,lambda:NOW)
-        self.addCleanup(self.c.close)
-        self.d = self.c.desk
-        self.d.scheduled = True
-        self.c.feed.live = True
-        self.c.tools.online.set()
-        self.path = self.root/"test.db"
-        self.view = SimpleNamespace(read=lambda:(self.config,self.db.load()),
-                                    config=lambda:self.config,bot=self.bot)
-        self.d.save()
-        self.restart()
+class ReviewFixture(unittest.TestCase):
+    def attach_pipeline(self,config,path):
+        self.gateway = self.enterContext(patch("v14_magpie.exchange",side_effect=lambda text:text))
+        self.pipeline = self.d.pipeline = Pipeline(self.c.feed,config,path,lambda:True,timer=lambda:NOW)
+        self.addCleanup(self.pipeline.reader.media.close)
 
-    def restart(self):
-        self.digest = ScheduledDigest(self.path,None,self.client,lambda:True,self.view,self.cursors,lambda:NOW)
-
-    def queue(self,i,room=ROOM,text="明晚我在南门等你",store=True):
-        e = event(i,sessionId=room,content=text)
-        self.assertTrue(self.d.ingest(e))
-        if store:
-            self.assertFalse(self.digest.ingest(e))
-        if i==1:
-            self.client.rows = []
-        self.client.rows.append(message(i,talker=room,text=text))
+    def ref(self,i,room=ROOM):
+        return key(self.d.state["salt"],room,str(i))[:32]
 
     def finish(self,chosen=()):
         transport = SimpleNamespace(send_chat=AsyncMock(return_value=ACK))
@@ -85,6 +57,51 @@ class Scheduled(unittest.TestCase):
         self.assertEqual(out["wechat_receipt"],"unverified")
         return out
 
+
+class Scheduled(ReviewFixture):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        timer = patch("time.time",return_value=NOW)
+        timer.start()
+        self.addCleanup(timer.stop)
+        self.client = ScopedFake()
+        self.client.rows = []
+        self.rec = profile()
+        self.bot = fingerprint("return")
+        self.config = policy(self.rec,self.client,self.bot,[ROOM],True,NOW,
+                             future=True,excluded=[fingerprint("excluded")])
+        self.db,self.cursors = Memory(),Memory()
+        self.c = make(self.client,self.bot,self.config,self.rec,self.db,lambda:True,lambda:NOW)
+        self.addCleanup(self.c.close)
+        self.d = self.c.desk
+        self.d.scheduled = True
+        self.c.feed.live = True
+        self.c.tools.online.set()
+        self.path = self.root/"test.db"
+        self.attach_pipeline(self.config,self.path)
+        self.view = SimpleNamespace(read=lambda:(self.config,self.db.load()),
+                                    config=lambda:self.config,bot=self.bot)
+        self.d.save()
+        self.restart()
+
+    def restart(self):
+        self.digest = ScheduledDigest(self.path,None,self.client,lambda:True,self.view,self.cursors,lambda:NOW)
+
+    def queue(self,i,room=ROOM,text="明晚我在南门等你"):
+        e = event(i,sessionId=room,content=text)
+        self.assertTrue(self.d.ingest(e))
+        self.assertFalse(self.digest.ingest(e))
+        self.client.rows.append(message(i,talker=room,text=text))
+        self.assertTrue(self.pipeline.step())
+        self.gateway.assert_called_with(text)
+
+    def lose_excerpts(self,count):
+        with self.digest._db() as db:
+            self.assertEqual(db.execute("DELETE FROM notes").rowcount,count)
+        self.gateway.reset_mock()
+
     def alerts(self,after=0,limit=20):
         return self.digest.query("alerts",dict(after=after,limit=limit))
 
@@ -94,7 +111,7 @@ class Scheduled(unittest.TestCase):
         self.assertEqual(self.alerts()["items"],[])
         self.finish([1])
         page = self.alerts()
-        self.assertEqual([x["rawid"] for x in page["items"]],["1"])
+        self.assertEqual([x["rawid"] for x in page["items"]],[self.ref(1)])
         self.assertEqual(page["items"][0]["category"],"琉璃确认")
         self.assertEqual(self.alerts(page["nextAfter"])["count"],0)
         self.assertEqual(self.digest.query("daily",{})["important"],1)
@@ -112,16 +129,16 @@ class Scheduled(unittest.TestCase):
         self.queue(1)
         self.queue(2,room="new")
         self.finish([1,2])
-        ref = key(self.d.state["salt"],ROOM,"1")[:32]
+        ref = self.ref(1)
         self.d.state["rows"][ref]["reviewed"]=False
         self.d.save()
         first = self.alerts(last)
-        self.assertEqual(first["items"][0]["rawid"],"2")
+        self.assertEqual(first["items"][0]["rawid"],self.ref(2,"new"))
         self.d.state["rows"][ref]["reviewed"]=True
         self.d.save()
         self.restart()
         other = self.alerts(first["nextAfter"])
-        self.assertEqual([x["rawid"] for x in other["items"]],["1"])
+        self.assertEqual([x["rawid"] for x in other["items"]],[ref])
         self.assertGreater(other["nextAfter"],first["nextAfter"])
         self.assertEqual(self.alerts(last,1)["nextAfter"],first["nextAfter"])
         self.assertTrue(self.alerts(last,1)["hasMore"])
@@ -139,7 +156,7 @@ class Scheduled(unittest.TestCase):
         self.finish([3])
         self.queue(4,text="改周三")
         self.finish([4])
-        self.assertEqual([x["rawid"] for x in self.alerts()["items"]],["4"])
+        self.assertEqual([x["rawid"] for x in self.alerts()["items"]],[self.ref(4)])
 
     def test_reaffirm_and_revoke(self):
         self.queue(1)
@@ -154,28 +171,42 @@ class Scheduled(unittest.TestCase):
 
     def test_denied_future_and_credentials(self):
         for i,room in enumerate(("excluded","return","alice")):
-            self.digest.ingest(event(80+i,sessionId=room))
+            denied = event(80+i,sessionId=room)
+            self.assertFalse(self.d.ingest(denied))
+            self.assertFalse(self.digest.ingest(denied))
+        self.gateway.assert_not_called()
+        self.gateway.side_effect = [" "]
         self.queue(1,room="new",text="验证码 123456")
         self.finish([1])
+        self.gateway.assert_called_once_with("验证码 123456")
         self.assertFalse(self.alerts()["items"])
         with self.digest._db() as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM notes").fetchone()[0],0)
 
     def test_lost_tray_message_repair(self):
-        self.queue(1,store=False)
-        self.digest.reader.rows=self.client.rows
+        self.queue(1)
         self.finish([1])
+        self.lose_excerpts(1)
+        before = self.db.load()
         self.assertTrue(self.alerts()["incomplete"])
         self.digest.poll()
         self.assertTrue(self.digest.ready)
-        self.assertEqual(self.alerts()["count"],1)
+        self.assertFalse(self.alerts()["items"])
+        self.assertTrue(self.pipeline.step())
+        self.gateway.assert_called_once_with(self.client.rows[0]["text"])
+        self.assertEqual([x["rawid"] for x in self.alerts()["items"]],[self.ref(1)])
+        self.assertEqual(self.db.load(),before)
 
     def test_wrong_account_repair(self):
-        self.queue(1,store=False)
+        self.queue(1)
         self.finish([1])
-        self.digest.reader.bad["accountId"] = "someone"
+        self.lose_excerpts(1)
+        self.client.bad["accountId"] = "someone"
+        self.assertTrue(self.pipeline.step())
+        self.assertEqual(self.pipeline.stats()["privacy_fail_repair"],1)
+        self.gateway.assert_not_called()
         self.assertFalse(self.digest.poll())
-        self.assertFalse(self.digest.ready)
+        self.assertTrue(self.alerts()["incomplete"])
         self.assertFalse(self.alerts()["items"])
 
     def test_new_decision_after_long_disconnect(self):
@@ -205,7 +236,7 @@ class Scheduled(unittest.TestCase):
         self.finish([2])
         self.assertIn("capacity",self.d.state["coverage"])
         self.assertTrue(self.alerts()["incomplete"])
-        self.assertEqual([x["rawid"] for x in self.alerts()["items"]],["2"])
+        self.assertEqual([x["rawid"] for x in self.alerts()["items"]],[self.ref(2)])
 
     def test_uncertain_older_candidate_and_changed_coverage(self):
         self.queue(1)
@@ -223,32 +254,36 @@ class Scheduled(unittest.TestCase):
         self.assertEqual(self.alerts()["count"],0)
 
     def test_ordinary_repair_after_important_and_no_duplicate(self):
-        self.queue(1,store=False)
-        self.queue(2,store=False,room="other")
-        self.digest.reader.rows = self.client.rows
+        self.queue(1)
+        self.queue(2,room="other",text="请先修复这一条")
         self.finish([2])
-        self.digest.poll()
-        self.assertEqual([x["rawid"] for x in self.alerts()["items"]],["2"])
+        self.lose_excerpts(2)
+        self.assertTrue(self.pipeline.step())
+        self.gateway.assert_called_once_with("请先修复这一条")
+        self.assertEqual([x["rawid"] for x in self.alerts()["items"]],[self.ref(2,"other")])
         self.assertFalse(self.alerts()["incomplete"])
         daily = self.digest.query("daily",{})
         self.assertEqual(daily["total"],1)
         self.assertTrue(daily["incomplete"])
         self.assertTrue(self.digest.query("recent",{})["incomplete"])
-        self.digest.poll()
-        self.digest.poll()
+        self.assertTrue(self.pipeline.step())
+        self.assertFalse(self.pipeline.step())
+        self.assertEqual(self.gateway.call_count,2)
         daily = self.digest.query("daily",{})
         self.assertEqual((daily["total"],daily["important"]),(2,1))
         self.assertFalse(daily["incomplete"])
         self.assertEqual(self.alerts()["count"],1)
 
     def test_withdrawn_ordinary_never_recovered(self):
-        self.queue(1,store=False)
-        self.digest.reader.rows = self.client.rows
+        self.queue(1)
         self.finish([])
         self.digest.ingest(event(1,event="message.revoke"))
         self.client.calls.clear()
+        self.gateway.reset_mock()
+        self.assertFalse(self.pipeline.step())
         self.digest.poll()
         self.assertFalse(self.client.calls)
+        self.gateway.assert_not_called()
         self.assertEqual(self.digest.query("daily",{})["total"],0)
 
     def test_coverage_gap_stale_after_read(self):
@@ -282,7 +317,7 @@ class Scheduled(unittest.TestCase):
             result = json.loads((self.root/("result-"+rid+".json")).read_text())
             self.assertTrue(result["ok"])
             self.assertEqual(result["run"],svc.run_id)
-            self.assertEqual(result["data"]["items"][0]["rawid"],"1")
+            self.assertEqual(result["data"]["items"][0]["rawid"],self.ref(1))
             self.assertFalse(svc.handle(marker))
 
     def reconnect_reader(self):
@@ -296,7 +331,6 @@ class Scheduled(unittest.TestCase):
         sealed.start()
         self.addCleanup(sealed.stop)
         self.digest.view = View(self.root,"alice",self.bot,lambda:NOW)
-        self.digest.verified_only = True
         svc = Service(self.client,self.digest,self.root,verify=lambda:True,send=lambda *x,**y:None)
         self.addCleanup(svc.media.close)
         return svc
@@ -386,9 +420,11 @@ class Scheduled(unittest.TestCase):
     def test_late_outage_does_not_replay_and_leaves_anonymous_failure_counter(self):
         svc = self.reconnect_reader()
         self.pulse.save(self.good)
+        query_digest = Digest.query
         def during(*args):
+            page = query_digest(self.digest,*args)
             self.pulse.save(self.offline)
-            return {"items":[],"pending":0}
+            return page
         def read(rid):
             for ext,body in (("ready","1"),("json",json.dumps(dict(id=rid,type="daily")))):
                 path = self.root/("request-"+rid+"."+ext)

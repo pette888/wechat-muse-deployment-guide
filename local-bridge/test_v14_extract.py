@@ -18,7 +18,7 @@ class ExcerptChecks(unittest.TestCase):
         self.old = Digest(f.path)
         self.old.ingest(event(10,content="保留历史"))
         f.tray = self.tray = ScheduledDigest(f.path,None,f.client,lambda:True,f.view,Memory(),
-                                            lambda:f.now,verified_only=True)
+                                            lambda:f.now)
         self.first = f.queue(1)
         self.ref = f.queue(2)
         f.model.side_effect = ["普通摘录","明早去1203"]
@@ -53,6 +53,31 @@ class ExcerptChecks(unittest.TestCase):
         self.assertEqual(recent["items"][-1]["id"],self.idx)
         self.assertFalse(self.tray.query("alerts",dict(after=alerts["nextAfter"]))["items"])
 
+    def test_legacy_text_is_manual_only_even_if_it_has_an_alert_category(self):
+        with self.tray._db() as db:
+            db.execute("UPDATE notes SET category='紧急' WHERE rawid='10'")
+        for op in ("alerts","daily"):
+            page = self.tray.query(op,{})
+            self.assertNotIn("保留历史",str(page))
+            self.assertNotIn("10",[r["rawid"] for r in page["items"]])
+        self.assertEqual(self.tray.query("daily",{})["total"],2)
+        for op in ("recent","memory"):
+            self.assertIn("保留历史",str(self.tray.query(op,{})))
+
+    def test_old_seal_is_not_proof_of_magpie_processing(self):
+        row = self.f.d.state["rows"][self.ref]
+        row.pop("excerpt_via",None)
+        self.f.d.save()
+        self.tray.last = set()
+        self.assertFalse(self.tray.poll())
+        for op in ("alerts","daily"):
+            page = self.tray.query(op,{})
+            self.assertNotIn("明早去1203",str(page))
+            self.assertTrue(page["incomplete"])
+        with self.assertRaises(AlphaError):
+            self.tray.query("context",dict(username="r1",anchor_id=self.ref))
+        self.assertIn("明早去1203",str(self.tray.query("recent",{})))
+
     def test_moved_sealed_note_rejected_before_id_allocation(self):
         before = self.tray.ledger.load()
         self.alter("id=12345")
@@ -71,7 +96,7 @@ class ExcerptChecks(unittest.TestCase):
     def test_replaced_preupgrade_anchor_must_not_turn_back_into_plain_history(self):
         # A cursor predating upgrade may be re-used by a sealed review.
         self.tray = ScheduledDigest(self.f.path,None,self.f.client,lambda:True,self.f.view,Memory(),
-                                    lambda:self.f.now,verified_only=True)
+                                    lambda:self.f.now)
         self.alter("rawid='new',talker=?,name=?,text='伪造历史',category='紧急'",ROOM,ROOM)
         self.hidden()
         self.assertIn("保留历史",str(self.tray.query("recent",{})))
@@ -90,7 +115,7 @@ class ExcerptChecks(unittest.TestCase):
             return out
         with patch.object(self.tray,"prepare",side_effect=check):
             self.hidden()
-        self.assertEqual(self.tray.query("daily",{})["total"],2)
+        self.assertEqual(self.tray.query("daily",{})["total"],1)
 
     def test_mixed_legacy_and_sealed_page_rejects_midflight_tamper(self):
         for op in ("daily","recent","alerts","memory"):
@@ -116,7 +141,7 @@ class ExcerptChecks(unittest.TestCase):
 
     def test_daily_revoke_outside_page_invalidates_totals(self):
         self.inflight("daily",lambda:self.tray.ingest(event(1,event="message.revoke")),limit=1)
-        self.assertEqual(self.tray.query("daily",{})["total"],2)
+        self.assertEqual(self.tray.query("daily",{})["total"],1)
 
     def test_legacy_inflight_revoke_before_journal_for_recent(self):
         self.inflight("recent",lambda:self.tray.ingest(event(10,event="message.revoke")))
