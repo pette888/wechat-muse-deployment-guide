@@ -63,6 +63,28 @@ function panel() {
   runInNewContext(readFileSync(join(import.meta.dir,"ui.js"),"utf8"), ctx)
   return {nodes, render:ctx.render}
 }
+test("continued rounds, closed internal threads and delivery uncertainty stay separate", () => {
+  const h=snapshot()
+  Object.assign(h.care,{lastSubscription:t-20, uncertain:1, history:"PRIVATE", audit:{question:"PRIVATE"}})
+  Object.assign(h.care.counts,{continued:3,internal:2,reported:1,unknown:0})
+  const s=summarize(h,t)
+  expect(s.care).toMatchObject({continued:3,internal:2,uncertain:1,lastSubscription:t-20})
+  expect(JSON.stringify(s)).not.toContain("PRIVATE")
+  const {nodes,render}=panel()
+  render(s)
+  expect(nodes.continued.textContent).toBe(3)
+  expect(nodes.internal.textContent).toBe("2 / 1")
+  expect(nodes.care.textContent).toContain("上次订阅")
+  h.care.lastSubscription=t+1
+  h.care.counts.continued=-1
+  render(summarize(h,t))
+  expect(nodes.care.textContent).not.toContain("上次订阅")
+  expect(nodes.continued.textContent).toBe("—")
+  h.care.manual=true
+  h.care.error=true
+  render(summarize(h,t))
+  expect(nodes.care.textContent).toContain("检查失败")
+})
 test("the panel explains hidden checks and separates history from pending work", () => {
   const {nodes, render} = panel()
   for (const [key, cause] of [["route_unavailable","投递线路"],["immediate","即时提醒"],
@@ -93,7 +115,7 @@ test("deployment needs the installer modules, Windows app and both task template
   const app = readFileSync(join(import.meta.dir,"../scripts/windows_setup.py"),"utf8")
     .match(/APP_FILES = """([^"]+)"""/)[1].trim().split(/\s+/)
   for (const name of app) expect(files.has(join(import.meta.dir,"../local-bridge",name))).toBe(true)
-  for (const name of ["deploy_windows.py","remote_loader.py","muse-alerts.txt","muse-daily.txt"]) {
+  for (const name of ["deploy_windows.py","remote_loader.py","muse-alerts.txt","muse-daily.txt","paired.py","channel.py","room_binding.py","inbox.py"]) {
     expect(hasKit(path => path.endsWith(name) ? {...file,size:0} : file)).toBe(false)
   }
   expect(hasKit(() => { throw Error("unreadable") })).toBe(false)

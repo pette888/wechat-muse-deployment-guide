@@ -65,8 +65,8 @@ ChatLab 会话用 page.nextCursor 续传 cursor。ChatLab 消息按 sync.hasMore
 {"id":"d3","type":"daily","offset":0,"limit":20}
 {"id":"d4","type":"memory","keyword":"示例主题","limit":10}
 
-周期任务只用 alerts 补交尚未交接的候选。沿用 after，用 data.nextAfter 翻页，hasMore=true 时继续。按绑定账号、会话和消息引用去重，成功处理后才保存对应游标。核对改期、取消、完成、撤回和截止时间。无新增不发。已交给 Muse 或发送结果不明的事项不盲发，禁止用 recent、daily、memory 或历史重新构造提醒。
-日报用 daily，按 Windows 本机日历核对目标日期。跨日或补读时显式传 date，格式为 YYYY-MM-DD，固定同一日期，按 nextOffset 续传 offset 直到 hasMore=false。汇总仍有效的重要事项、截止和待确认内容，包含已经即时提醒过的有效事项。空候选和读取失败分开报告。memory 只供检索线索，长期记忆仅保存核实且获准的安排、来源和纠正，勿保存整段私聊或凭据。
-新摘录的 talker 为会话别名，rawid 为匿名引用。需复查时，把同一条的 talker、rawid 原样传给 wechat.chat.get_message_around 的 username、anchor_id，不猜测原编号，不跨会话，不取媒体。匿名查询仅返回同聊已核验摘录，partial=true 表示上下文可能不全。普通历史编号沿原接口使用。
+自动补查和日报仅使用喜鹊处理并核验过的摘录。信息不足留待核实，不回查原文或聊天历史。补查只用 alerts 补交尚未交接的候选。沿用 after，用 data.nextAfter 翻页，hasMore=true 时继续。按绑定账号、会话和消息引用去重，成功处理后才保存对应游标。核对改期、取消、完成、撤回和截止时间。无新增不发。已交给 Muse 或发送结果不明的事项不盲发，禁止用 recent、daily、memory 或历史重新构造提醒。
+日报只用 daily，按 Windows 本机日历核对目标日期。跨日或补读时显式传 date，格式为 YYYY-MM-DD，固定同一日期，按 nextOffset 续传 offset 直到 hasMore=false。汇总仍有效的重要事项、截止和待确认内容，包含已经即时提醒过的有效事项。空候选和读取失败分开报告。recent 和 memory 供手动查询，长期记忆仅保存核实且获准的安排、来源和纠正，勿保存整段私聊或凭据。
+新摘录的 talker 为会话别名，rawid 为匿名引用。需复查时，把同一条的 talker、rawid 原样传给 wechat.chat.get_message_around 的 username、anchor_id，不猜测原编号，不跨会话，不取媒体。只接受 source=review 且 found=true 的同聊核验摘录，partial=true 表示上下文可能不全。普通历史编号沿原接口使用。
 日报的 total、important、conversations 和 categories 是目标日期的汇总，不能跨页相加。count 只表示本页数量。即使 hasMore=false，若 incomplete=true 也要记录覆盖缺口，保留已处理位置供后续复核。
 echoFilter 表示回流绑定状态。补查或搜索时继续排除 ClawBot 自身回复、提醒与日报。pending、incomplete、撤回、过滤缺口或 stream 未就绪均需说明覆盖情况。按需稍后核实。若 ClawBot 不可用，只在本人已授权的 Muse 通道说明。分别核实任务处理、发送端受理和本人微信实际收取。

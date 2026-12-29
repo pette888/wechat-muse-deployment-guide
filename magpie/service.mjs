@@ -41,9 +41,10 @@ export function summarize(value, now = Math.floor(Date.now() / 1000)) {
   }
   if (care) {
     report.care = { at: safeCount(care.at), manual: care.manual === true, active: care.enabled === true && fresh(care.at, 660, now),
+      lastSubscription: safeCount(care.lastSubscription) && care.lastSubscription <= now ? care.lastSubscription : null,
       error: care.error === true, answered: safeCount(care.answered), received: safeCount(care.received),
       uncertain: safeCount(care.uncertain) }
-    for (const k of ["reported", "existing", "internal", "pending", "unknown"]) {
+    for (const k of ["reported", "existing", "internal", "continued", "pending", "unknown"]) {
       report.care[k] = safeCount(care.counts?.[k])
     }
   }
@@ -73,7 +74,7 @@ export function installer(path, home) {
 
 const required = [
   "install.ps1", "deploy.py", "templates/muse-alerts.txt", "templates/muse-daily.txt",
-  "local-bridge/ruri-link/inbox.py",
+  ..."paired.py channel.py inbox.py room_binding.py ruri.py".split(" ").map(name => "local-bridge/ruri-link/" + name),
   ...`deploy_windows.py alpha_setup.py ble_setup.py ble-requirements.txt owner_setup.py
     windows_setup.py ssh_setup.py transfer.py remote_loader.py linux_setup.py bridge_ctl.py
     status.py first_chat.py`.split(/\s+/).map(name => "scripts/" + name),

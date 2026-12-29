@@ -270,6 +270,24 @@ class Controller(unittest.TestCase):
             owner.write_templates(self.layout)
         self.assertEqual(path.read_bytes(), b"custom")
 
+    def test_new_schedule_and_previous_generated_draft(self):
+        owner.write_templates(self.layout)
+        tasks = self.root / owner.FOLDER / "tasks"
+        path = tasks / "muse-alerts.txt"
+        body = path.read_bytes()
+        self.assertIn("每 90 分钟".encode(), body)
+        self.assertIn("保留原频率".encode(), body)
+        self.assertIn(b"21:00", (tasks / "muse-daily.txt").read_bytes())
+        old = body.replace("每 90 分钟".encode(), "每 10 分钟".encode(), 1)
+        path.write_bytes(old)
+        owner.write_templates(self.layout)
+        self.assertEqual(path.read_bytes(), old)
+        custom = old + b"local edit"
+        path.write_bytes(custom)
+        with self.assertRaises(Stop):
+            owner.write_templates(self.layout)
+        self.assertEqual(path.read_bytes(), custom)
+
     def test_cancel_does_not_store_target(self):
         self.ui.confirm.side_effect = Stop("profile", "cancel")
         with self.assertRaises(Stop):

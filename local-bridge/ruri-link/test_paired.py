@@ -1,5 +1,5 @@
 """Run with the pinned SDK in isolated mode. No external I/O."""
-import sys,unittest,uuid
+import io,json,sys,unittest,uuid
 from contextlib import nullcontext
 from pathlib import Path
 from unittest.mock import patch,Mock
@@ -88,6 +88,48 @@ class Paired(unittest.TestCase):
             with self.assertRaisesRegex(ch.Blocked,'wrong_peer'):
                 paired.prepare(self.store,self.rec,self.pin,self.excluded,False)
 
+    def test_discussion_only_on_live_and_never_changes_peer(self):
+        cmd=dict(op=ch.ASK,discussion='怎样安排复习？\n哪些决定需要本人确认？')
+        raw=json.dumps(cmd).encode()
+        with self.assertRaises(ch.Blocked):ch.parse(raw)  # V6
+        with patch.object(paired,'run',return_value=True) as run,patch.object(paired,'print_json'), \
+                patch.object(sys,'stdin',Mock(buffer=io.BytesIO(raw))):
+            self.assertEqual(paired.main(['--consult']),2)
+            run.assert_not_called()
+            sys.stdin.buffer.seek(0)
+            self.assertEqual(paired.main(['--live']),0)
+            run.assert_called_once_with(False,[cmd],automatic=False)
+        for extra in (dict(test='simulation'),dict(question='问题'),dict(sid='other'),
+                      *(dict(discussion=x) for x in ('',None,42,'正文\n密码','正文\nR1 '+'a'*16))):
+            with self.assertRaises(ch.Blocked):ch.parse(json.dumps(dict(cmd,**extra)),allow_discussion=True)
+        for create,automatic,ops in ((True,False,[cmd]),(False,True,[cmd]),
+                                     (False,False,[dict(op=ch.ASK,test='simulation'),cmd])):
+            with self.assertRaisesRegex(ch.Blocked,'invalid_discussion'):
+                paired.run(create,ops,automatic=automatic)
+        record=Mock()
+        for row in (dict(op=ch.ASK,status='reply',matched='tag',data='请本人确认'),dict(error='peer_declined')):
+            paired.observe_reply(row,[cmd],False,record)
+        record.assert_not_called()
+
+    def test_listener_requires_initialized_and_unmanaged_inbox(self):
+        root=HERE/'virtual'/'private'
+        manual,managed=Memory(),Memory()
+        def sealed(path):
+            return {'maintenance.dpapi':managed,'ruri-inbox.dpapi':manual}[path.name]
+        with patch.multiple(paired,BASE=root.parent,ROOT=root,secure_folder=Mock(),installed=Mock(),
+                            clean_environment=Mock(),Sealed=sealed,_store_lock=lambda path:nullcontext()), \
+                patch('inbox.listen_inbox') as listen:
+            with self.assertRaisesRegex(ch.Blocked,'initialize_inbox_first'):
+                paired.run(False,[],listen=True)
+            manual.value={'inbox':{'position':10}}
+            managed.value=dict(inbox={})
+            with self.assertRaisesRegex(ch.Blocked,'already_managed'):
+                paired.run(False,[],listen=True)
+            listen.assert_not_called()
+            managed.value=None
+            self.assertEqual(paired.main(['--listen']),0)
+            listen.assert_awaited_once_with(paired.answer)
+
     def test_manual_inbox_reuses_cursor_and_rejects_second_reader(self):
         from contextlib import redirect_stdout
         import io
@@ -119,6 +161,7 @@ class Paired(unittest.TestCase):
     def test_maintenance_waits_for_matching_reply(self):
         root=HERE/'virtual'/'private'
         query=[dict(op=ch.ASK,question='虚构技术问答')]
+        discussion=[dict(op=ch.ASK,discussion='怎样安排复习？')]
         exercise=[dict(op=ch.ASK,test='simulation')]
         policy=dict(owner='sample',account='example')
         review=Memory(dict(review_channel=dict(session=str(uuid.uuid4()))))
@@ -136,6 +179,11 @@ class Paired(unittest.TestCase):
         async def simulate(link,conn,room,save,turn,ops,create,emit,owned):
             self.assertFalse(create);self.assertTrue(owned())
             self.assertEqual(room['sid'],state['sid'])
+            if ops==discussion:
+                save(room)
+                emit(dict(op=ch.ASK,status='reply',matched='tag',data='请本人确认'))
+                emit(dict(status='unconfirmed',error='peer_declined'))
+                return False
             entered.append(True)
             if len(entered)==1:
                 emit(dict(op=ch.ASK,status='reply',matched='tag',data='已核对'))
@@ -148,6 +196,8 @@ class Paired(unittest.TestCase):
                             select=Mock(return_value={'vm_auth_token':'mock'}),connect=Mock(),exchange=simulate):
             with self.assertRaisesRegex(ch.Blocked,'invalid_consultation'):
                 paired.run(False,query,automatic=True)
+            with self.assertRaisesRegex(ch.Blocked,'discussion_peer_required'):
+                paired.run(False,discussion)
             with self.assertRaisesRegex(ch.Blocked,'confirmation_pending'):
                 paired.run(False,[],inbox=True)
             self.assertTrue(paired.run(False,exercise,automatic=True))
@@ -159,13 +209,17 @@ class Paired(unittest.TestCase):
                 self.assertTrue(paired.run(False,[],inbox=True))
                 self.assertEqual(check.call_args.args[:2],(self.pin,state['sid']))
                 self.assertTrue(check.call_args.args[2]())
+            peer=self.store.value['peer']
+            self.assertFalse(paired.run(False,discussion))
+            self.assertEqual(self.store.value['peer'],peer)
+            self.assertNotIn('请本人确认',str(self.store.value))
             self.assertNotIn('已核对',str(self.store.value))
             self.assertFalse(paired.run(False,exercise,automatic=True))
             self.assertNotIn('peer',self.store.value)
             self.assertTrue(paired.run(False,exercise,automatic=True))
             self.assertEqual(entered,[True,True])
             self.assertEqual(frames[-1],dict(status='confirmation_pending'))
-            self.assertEqual(fake.fetch_vms_with_status.call_count,2)
+            self.assertEqual(fake.fetch_vms_with_status.call_count,3)
 
     def test_only_a_complete_fixed_case_set_can_open_automatic_simulations(self):
         query=[dict(op=ch.ASK,test='simulation')]

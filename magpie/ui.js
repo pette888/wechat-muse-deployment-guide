@@ -127,9 +127,11 @@ function render(s) {
   const c = s.care
   el("receipts").hidden = !c || !c.at
   put("care", !c ? "尚无独立技术旁聊记录。原有消息审阅不受影响。" :
-    (c.error ? "检查失败" : c.manual ? "上次手动检查" : c.active ? "最近检查" : "未确认运行") + " · " + when(c.at))
+    (c.error ? "检查失败" : c.manual || c.active ? "最近检查" : "未确认运行") + " · " + when(c.at) +
+    (c.lastSubscription ? "。上次订阅 " + when(c.lastSubscription) : ""))
   if (c) {
     put("answers", count(c.answered) + " / " + count(c.received))
+    put("continued", count(c.continued))
     put("internal", count(c.internal) + " / " + count(c.uncertain))
     put("returned", count(c.reported) + " / " + count(c.existing))
     put("pending", count(c.pending) + " / " + count(c.unknown))

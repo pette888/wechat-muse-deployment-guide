@@ -172,6 +172,33 @@ class Lab(unittest.IsolatedAsyncioTestCase):
         return await asyncio.wait_for(ruri.exchange(link,self.c,self.state,save,MuseTurn,
                                      ops,create,self.output.append,timeout=.12,owned=owned), 2)
 
+    async def test_discussion_keeps_tagged_text_across_turns(self):
+        self.mode = "technical"
+        self.divider = "\n"
+        self.answer = "请本人确认这一点。\n未获授权、拒绝执行都是常见用语。"
+        cmd = dict(op=ch.ASK, discussion="小说里如何写人物犹豫？")
+        text = ch.prompt(self.state, cmd, "a"*16)
+        self.assertNotIn("模拟", text)
+        for phrase in (cmd["discussion"], "不调用工具或设备", "不向本旁聊以外发送"):
+            self.assertIn(phrase, text)
+        ops = ch.parse(json.dumps([cmd, dict(cmd, discussion="沿用前文，换个角度。")]), allow_discussion=True)
+        self.assertTrue(await self.trial(ops))
+        self.assertEqual([row["data"] for row in self.output[:2]], [self.answer]*2)
+        self.assertEqual(self.calls.count("post"), 2)
+        self.assertNotIn("请本人确认", str(self.saved))
+
+    async def test_discussion_untagged_decline_is_not_a_receipt(self):
+        self.mode = "decline"
+        self.assertFalse(await self.trial([dict(op=ch.ASK, discussion="复习计划")]))
+        self.assertEqual(self.output[0]["status"], "reply_unconfirmed")
+
+    async def test_discussion_private_tail_is_rejected(self):
+        self.mode = "technical"
+        self.answer = "需要本人确认\n密码"
+        self.assertFalse(await self.trial([dict(op=ch.ASK, discussion="复习计划")]))
+        self.assertEqual(self.output[0]["status"], "reply_unconfirmed")
+        self.assertNotIn("密码", str(self.output))
+
     async def test_technical_answer_keeps_all_paragraphs(self):
         self.mode = "technical"
         self.answer = "判断依据\n" + ("需要按实际负荷评估，区分事实与推测。\n" * 265) + "完整结论"

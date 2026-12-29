@@ -4,10 +4,11 @@ $ProgressPreference = 'SilentlyContinue'
 function Read-BridgeRecord([string]$Path, [bool]$Sealed) {
     if (![IO.File]::Exists($Path)) {return $null}
     $file = [IO.FileInfo]::new($Path)
-    if ($file.Length -gt 1MB -or $file.Attributes -band [IO.FileAttributes]::ReparsePoint) {throw 'file'}
+    $limit = if ($Sealed -and $file.Name -in 'maintenance.dpapi','ruri-inbox.dpapi') {8MB} else {1MB}
+    if ($file.Length -gt $limit -or $file.Attributes -band [IO.FileAttributes]::ReparsePoint) {throw 'file'}
     $stream = $file.Open('Open','Read',([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
     try {
-        if ($stream.Length -gt 1MB) {throw 'size'}
+        if ($stream.Length -gt $limit) {throw 'size'}
         $reader = [IO.BinaryReader]::new($stream)
         $raw = $reader.ReadBytes([int]$stream.Length)
     } finally { $stream.Dispose() }
@@ -53,11 +54,12 @@ try {
         if ($manual) { $care = Read-BridgeRecord (Join-Path $private 'ruri-inbox.dpapi') $true }
         if ($care.inbox) {
             $inbox=$care.inbox
-            $counts=@{pending=0; reported=0; existing=0; internal=0; unknown=0}
+            $counts=@{pending=0; reported=0; existing=0; internal=0; continued=0; unknown=0}
             $now=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
             if ($inbox.returns) {
                 foreach ($property in $inbox.returns.psobject.Properties) {
                     $row=$property.Value
+                    if ($row.continued -is [bool] -and $row.continued) { $counts.continued++; continue }
                     $key=[string]$row.state
                     if (!$counts.ContainsKey($key) -or ($key -eq 'pending' -and $now - $row.at -ge 600)) {$key='unknown'}
                     $counts[$key]++
@@ -66,6 +68,12 @@ try {
             $snapshot.care=@{manual=$manual; at=$inbox.checked; answered=$inbox.answered; received=$inbox.received;
                 uncertain=$inbox.uncertain; error=[bool]$inbox.error; counts=$counts;
                 enabled=($care.enabled -eq $true -and ![IO.File]::Exists((Join-Path $private 'maintenance.off')))}
+            try {
+                $last = Read-BridgeRecord (Join-Path $private 'discussion-status.dpapi') $true
+                if ($last.status -ceq 'subscribed' -and ($last.at -is [long] -or $last.at -is [int])) {
+                    $snapshot.care.lastSubscription=$last.at
+                }
+            } catch { $snapshot.care.error=$true }
         }
     } catch { $snapshot.care=@{error=$true} }
     $snapshot | ConvertTo-Json -Compress -Depth 5

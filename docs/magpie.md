@@ -73,5 +73,5 @@ magpie provider listed muse-alpha-local no
 
 - `magpie` 表示喜鹊网关、脱敏设置或专用账号没有通过检查。先核对上面的线路，勿用其他模型代替。
 - `magpie_online` 反映启动检查或最近一次调用。`privacy_retry` 是等待重试的数量。设备重连后会逐个核查会话，留意“待补查”是否逐步减少。
-- [技术旁聊](../local-bridge/ruri-link/README.md)需要单独绑定。首次手动读取只记录起点。已受理、Muse 回报已转达与本人原会话实收需要分开核对。
+- [技术旁聊](../local-bridge/ruri-link/README.md)需要单独绑定。首次手动读取只记录起点。已有托管收件服务时不重复启动。侧栏显示上次成功订阅的时间，并把已续问轮次与仅内部回执分开。上次订阅时间无法证明当前仍在线。已受理、Muse 回报已转达与本人原会话实收需要分开核对。
 - 直接与 ClawBot 对话走独立收发通道。手动查看历史或导出也不经过自动审阅。详情见[数据去向](verification.md)。

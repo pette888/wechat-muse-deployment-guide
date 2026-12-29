@@ -1,6 +1,10 @@
 """Offline only. All stores, transports, user checks and recipients are simulated."""
 import asyncio
 import copy
+import tempfile
+import json
+from pathlib import Path
+from contextlib import nullcontext
 import time
 import unittest
 from types import SimpleNamespace
@@ -75,6 +79,45 @@ class InboxTests(unittest.TestCase):
                     chat_context=ctx,content=content,reply_to_message_id=parent))
         return tech,run,note
 
+    def test_event_and_reconnect_reuse_the_same_cursor(self):
+        events=[]
+        tech,run,note=self.technical(events)
+        box=self.files['ruri-technical.dpapi']
+        box['room']['phase']='ready'
+        self.state['pin']=box['pin']
+        self.state['inbox']['route']=n.key('inbox',box['pin'],tech)
+        events.append(note(11,'给Codex：【议题 study471 第1轮】读书'))
+        async def connected(conn,sid,ready,process):
+            self.assertEqual(sid,tech)
+            self.assertTrue(ready())
+            await process(self.state,1)
+            await process(self.state,2)
+        def subscribe():
+            asyncio.run(n.technical_poll(self.state,lambda s:None,lambda:True,self.answer,listen=connected))
+        subscribe()
+        subscribe()
+        self.answer.assert_called_once()
+        self.conn.send_chat.assert_awaited_once()
+        entry=next(iter(self.state['inbox']['returns'].values()))
+        self.assertEqual(entry['audit']['trigger'],'event')
+        box['room']['phase']='creating'
+        with self.assertRaisesRegex(ValueError,'technical binding'):
+            subscribe()
+        self.conn.send_chat.assert_awaited_once()
+
+    def test_failed_turn_is_not_replayed_or_routed_to_another_chat(self):
+        events=[]
+        tech,run,note=self.technical(events)
+        self.answer.side_effect=RuntimeError('do not disclose')
+        events.append(note(11,'给Codex：【议题 lost0102 第1轮】【联调】失败处理'))
+        run()
+        self.assertEqual(self.state['inbox']['error'],'RuntimeError')
+        self.assertNotIn('do not disclose',self.conn.send_chat.await_args.args[0])
+        self.assertEqual(self.conn.send_chat.await_args.kwargs['session_id'],tech)
+        run()
+        self.answer.assert_called_once()
+        self.conn.send_chat.assert_awaited_once()
+
     def test_first_manual_check_never_answers_history(self):
         events=[]
         tech,run,note=self.technical(events)
@@ -128,6 +171,69 @@ class InboxTests(unittest.TestCase):
         self.conn.send_chat.assert_awaited_once()
         self.assertEqual(inbox['returns'][code]['state'],'reported')
         self.assertEqual(inbox['position'],17)
+
+    def test_topic_followup_and_close(self):
+        events=[]
+        tech,run,note=self.technical(events)
+        first='给Codex：【议题 abc123ef 第1轮】【子代理】两段学习各25分钟'
+        events.append(note(11,first,'origin'))
+        run()
+        self.assertTrue(self.answer.call_args.kwargs['delegation'])
+        rows=self.state['inbox']['returns']
+        code=next(iter(rows))
+        self.assertIn('第2轮 续 '+code,self.conn.send_chat.await_args.args[0])
+        follow='给Codex：【议题 abc123ef 第2轮 续 '+code+'】加5分钟休息呢'
+        events.extend([note(12,first),note(13,follow.replace('abc123ef','bbbbbbbb')),
+                       note(14,follow.replace('第2','第3')),note(15,follow.replace('加5分钟休息呢','两段学习各25分钟'))])
+        run()
+        self.answer.assert_called_once()
+        events.append(note(16,follow,'ticket'))
+        run()
+        self.assertEqual(self.answer.call_count,2)
+        self.assertEqual(self.answer.call_args.kwargs['history'],[['两段学习各25分钟','先复现，再修改。']])
+        self.assertFalse(self.answer.call_args.kwargs['delegation'])
+        self.assertEqual(n.return_status(self.state['inbox'])['continued'],1)
+        self.assertNotIn('history',rows[code])
+        new=next(reversed(rows))
+        events.extend([note(17,follow),note(18,'咨询回执 '+new+' 已转达','ticket'),
+                       note(19,follow.replace(code,new).replace('第2','第3'))])
+        run()
+        self.assertEqual(self.answer.call_count,2)
+        self.assertNotIn('history',rows[new])
+
+    def test_topic_internal_independent_and_uncertain(self):
+        events=[]
+        tech,run,note=self.technical(events)
+        events.append(note(11,'给Codex：【议题 x123abcd 第1轮】【联调】写作'))
+        self.conn.send_chat.side_effect=TimeoutError
+        with self.assertRaises(TimeoutError):
+            run()
+        self.assertNotIn('原私聊',self.conn.send_chat.await_args.args[0])
+        code=next(iter(self.state['inbox']['returns']))
+        events.append(note(12,f'给Codex：【议题 x123abcd 第2轮 续 {code}】继续'))
+        run()
+        self.answer.assert_called_once()
+        events.append(note(13,'给Codex：【议题 x123abce 第1轮】学习'))
+        self.conn.send_chat.side_effect=None
+        run()
+        self.assertEqual(self.answer.call_args.kwargs['history'],[])
+
+    def test_same_sequence_final_receipt_does_not_replay_question(self):
+        events=[]
+        tech,run,note=self.technical(events)
+        events.append(note(11,'给Codex：【议题 learn0001 第1轮】【联调】算时长'))
+        run()
+        rows=self.state['inbox']['returns']
+        code=next(iter(rows))
+        events.append(note(12,'咨询回执 '+code))
+        run()
+        self.assertEqual(rows[code]['state'],'pending')
+        events[-1]=note(12,'咨询回执 '+code+' 仅内部')
+        run()
+        self.assertEqual(rows[code]['state'],'internal')
+        self.assertNotIn('history',rows[code])
+        self.answer.assert_called_once()
+        self.conn.send_chat.assert_awaited_once()
 
     def test_probe_and_separate_origins_do_not_share_answers(self):
         events=[]
@@ -265,6 +371,135 @@ class TechnicalTests(unittest.TestCase):
         with self.assertRaises(ValueError):check(SID)
         box['peer']='changed'
         with self.assertRaises(ValueError):check('review')
+
+
+class Discussion(unittest.TestCase):
+    def test_first_catchup_then_real_event(self):
+        async def scenario():
+            start=asyncio.Event()
+            done=asyncio.Event()
+            async def subscribe(sid,opened):
+                opened.set()
+                await start.wait()
+                for name,room in [('message.user',sid),('message.assistant','other')]:
+                    yield dict(type='event',event=name,payload=dict(session_id=room))
+                await asyncio.sleep(0.02)
+                self.assertEqual(stamps,[0])
+                yield dict(type='event',event='message.assistant',payload=dict(session_id=sid))
+                await done.wait()
+            stamps=[]
+            async def process(state,signal):
+                stamps.append(signal)
+                start.set()
+                if signal:
+                    done.set()
+            conn=Mock(subscribe_chat=subscribe)
+            store=Mock()
+            store.load.return_value=dict(pin='pin',enabled=True)
+            with patch.object(n,'_store_lock',return_value=nullcontext()):
+                await asyncio.wait_for(n.watch(conn,'room',lambda: not done.is_set(),
+                    process,store,'pin',Mock()),2)
+            self.assertEqual(len(stamps),2)
+            self.assertGreater(stamps[-1],0)
+        asyncio.run(scenario())
+
+    def test_missed_event_rechecked_without_another_subscription(self):
+        async def scenario():
+            done=asyncio.Event()
+            stamps=[]
+            async def subscribe(sid,opened):
+                opened.set()
+                yield dict(type='event',event='message.user',payload=dict(session_id=sid))
+                await done.wait()
+            async def process(state,trigger):
+                stamps.append(trigger)
+                if len(stamps)==2:
+                    done.set()
+            storage=Mock()
+            storage.load.return_value=dict(pin='current',inbox={})
+            with patch.object(n,'_store_lock',return_value=nullcontext()),patch.object(n,'CATCH_UP_SECONDS',0.03):
+                await asyncio.wait_for(n.watch(Mock(subscribe_chat=subscribe),'room',lambda:not done.is_set(),
+                    process,storage,'current',Mock()),2)
+            self.assertEqual(stamps,[0,0])
+        asyncio.run(scenario())
+
+    def test_listener_exits_when_existing_maintenance_takes_over(self):
+        async def scenario():
+            root=Path(folder)
+            state=Mock()
+            state.load.return_value=dict(pin='current',inbox=dict(position=2))
+            owner=Mock()
+            owner.load.return_value=None
+            health=Mock()
+            def load(path):
+                return {'ruri-inbox.dpapi':state,'maintenance.dpapi':owner,'discussion-status.dpapi':health}[path.name]
+            async def poll(item,save,allowed,answer,listen):
+                self.assertTrue(allowed())
+                owner.load.return_value=dict(inbox={})
+                self.assertFalse(allowed())
+                raise ConnectionError('disconnected')
+            with patch.multiple(n,ROOT=root,Sealed=load,technical_poll=AsyncMock(side_effect=poll)):
+                await asyncio.wait_for(n.listen_inbox(Mock()),1)
+                n.technical_poll.assert_awaited_once()
+            self.assertEqual(health.save.call_args.args[0]['status'],'stopped')
+            state.save.assert_not_called()
+        with tempfile.TemporaryDirectory() as folder:
+            asyncio.run(scenario())
+
+    def test_isolated_answer_routes_only_the_approved_profile(self):
+        result=[dict(type='item.completed',item=dict(type='agent_message',phase='final_answer',text='完成')),
+                dict(type='turn.completed')]
+        run=Mock(return_value='\n'.join(map(json.dumps,result)).encode())
+        with tempfile.TemporaryDirectory() as folder,patch.multiple(n,run=run,codex_path=lambda:'codex',
+                discussion_args=lambda home,workers:['--model','demo','--effort','high','--no-subagents']):
+            audit={}
+            self.assertEqual(n.answer_notes(['这次'],history=[['上次','答复']],audit=audit,cwd=Path(folder)),'完成')
+            args=run.call_args.args[0]
+            for arg in ('--no-subagents','--no-read-memories','--ignore-user-config','read-only','--ephemeral','--json'):
+                self.assertIn(arg,args)
+            self.assertNotIn('--subagents',args)
+            self.assertNotIn('上次',str(args))
+            self.assertIn('上次',run.call_args.kwargs['body'])
+            self.assertNotIn('上次',str(audit))
+
+    def test_live_model_and_delegation(self):
+        with tempfile.TemporaryDirectory() as folder:
+            home=Path(folder)
+            catalog=home/'magpie-desktop-models.json'
+            catalog.write_text(json.dumps(dict(models=[
+                dict(slug=x,visibility='list',supported_reasoning_levels=[dict(effort='high')])
+                for x in ('auto/a','group/b')])))
+            config=home/'config.toml'
+            for model,delegate in [('auto/a',False),('group/b',True)]:
+                config.write_text(f'''model="{model}"
+model_reasoning_effort="high"
+model_catalog_json="{catalog.name}"
+[model_providers.magpie]
+base_url="http://127.0.0.1:3425/v1"
+wire_api="responses"
+experimental_bearer_token="magpie"
+http_headers={{x-openai-actor-authorization="magpie"}}
+''')
+                args=n.discussion_args(home,delegate)
+                self.assertEqual(args[1],model)
+                self.assertIn('--subagents' if delegate else '--no-subagents',args)
+                self.assertIn('agents.default_subagent_reasoning_effort="high"',args)
+            config.write_text(config.read_text().replace('127.0.0.1','example.org'))
+            with self.assertRaises(ValueError):
+                n.discussion_args(home,True)
+
+    def test_completed_worker_required(self):
+        final=dict(type='agent_message',phase='final_answer',text='result')
+        spawn=dict(type='collab_tool_call',tool='spawn_agent',receiver_thread_ids=['child'],agents_states={})
+        wait=dict(type='collab_tool_call',tool='wait',agents_states=dict(child=dict(status='completed')))
+        def run(*items):
+            events=[dict(type='item.completed',item=x) for x in items]+[dict(type='turn.completed')]
+            return n.discussion_result('\n'.join(map(json.dumps,events)),True,{})
+        self.assertNotEqual(run(final),'result')
+        self.assertNotEqual(run(spawn,final),'result')
+        self.assertEqual(run(spawn,wait,final),'result')
+        with self.assertRaises(ValueError):
+            run(spawn)
 
 
 if __name__=="__main__":

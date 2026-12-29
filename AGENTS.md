@@ -58,5 +58,5 @@ powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\install.ps1 --ap
 
 - 统一入口只管理受支持的 V14 服务。代码在 [local-bridge](local-bridge/README.md)，不要启动 `local-bridge/start.cmd`、实验程序、旧托盘或第二个轮询。V3/V13 名字是兼容保留。不要为部署重跑完整测试或执行真实发信测试。
 - 全功能部署成功后检查 `checks.windows`、`checks.linux`、`checks.route_match`。`checks.templates` 仅表示本地生成成功。两个私人模板位于运行根目录的 `outputs\data\muse-setup-private\tasks`。按 [Muse 任务说明](docs/muse-tasks.md)优先核实旧任务。具备权限且用户要求时再配置缺失任务，保留游标和唯一目标。缺少任务管理能力时说明待核实项，不能用模板文件代替任务状态。
-- 分开说明微信双向聊天、授权消息分析、即时提醒、十分钟补查、日报的证据。已有同版本记录直接沿用。服务在线、SDK 受理和本人微信实收分别记录。未经明确授权不要发测试消息、创建任务、替用户确认、发帖或提交任何个人信息。
+- 分开说明微信双向聊天、授权消息分析、即时提醒、定时补查、日报的证据。已有同版本记录直接沿用。服务在线、SDK 受理和本人微信实收分别记录。未经明确授权不要发测试消息、创建任务、替用户确认、发帖或提交任何个人信息。
 - 出现问题查[运行手册](local-bridge/V13.md)、[收发端](docs/linux-setup.md)、[本机端](docs/windows-setup.md)和[排错说明](docs/troubleshooting.md)。只给用户当前需要的下一步，保留已有进度。

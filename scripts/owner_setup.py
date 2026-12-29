@@ -99,7 +99,11 @@ def write_templates(lay):
         output = target / name
         if not win.safe(output):
             win.create(output, body)
-        require(win.read(output) == body, "templates", "已有个人任务草稿不同，保留原文，请人工核对。", 3)
+        saved = win.read(output)
+        # Existing v1.1 drafts differ only in the first-install interval.
+        if name == "muse-alerts.txt" and saved == body.replace("每 90 分钟".encode(), "每 10 分钟".encode(), 1):
+            continue
+        require(saved == body, "templates", "已有个人任务草稿不同，保留原文，请人工核对。", 3)
 
 
 class Desktop:
@@ -177,7 +181,7 @@ class Desktop:
                   justify="left", padding=12).pack(anchor="w")
         tabs = ttk.Notebook(dialog)
         tabs.pack(fill="both", expand=True, padx=12)
-        for title, name in (("每 10 分钟补查", "muse-alerts.txt"), ("21 点日报", "muse-daily.txt")):
+        for title, name in (("定时补查", "muse-alerts.txt"), ("21 点日报", "muse-daily.txt")):
             page = ttk.Frame(tabs)
             tabs.add(page, text=title)
             text = tk.Text(page, wrap="word", width=80, height=12, padx=8, pady=6)

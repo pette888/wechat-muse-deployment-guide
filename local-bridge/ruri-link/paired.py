@@ -1,4 +1,4 @@
-"""One independent V14 technical room. No legacy credentials, device registration or history."""
+"""Paired V14 technical room. Only the two inbox modes read its history."""
 import asyncio
 import logging
 import os
@@ -86,6 +86,9 @@ def text_query(ops):
 
 
 def observe_reply(row,ops,create,record_peer):
+    # Discussion content never grants or revokes automatic consultation.
+    if ops and 'discussion' in ops[0]:
+        return
     # A transport ACK, an unsolicited event or an untagged response cannot
     # enable background questions. A matched decline suspends them.
     if row.get('error')=='peer_declined':
@@ -98,13 +101,15 @@ def observe_reply(row,ops,create,record_peer):
         record_peer(True)
 
 
-def inbox_once(pin,sid,owned):
-    # No background task. Keep this cursor separate from both WeChat and managed installations.
+def answer(notes,**options):
     import tempfile
-    from inbox import technical_poll,return_status,answer_notes
-    def answer(notes):
-        with tempfile.TemporaryDirectory() as folder:
-            return answer_notes(notes,cwd=Path(folder))
+    from inbox import answer_notes
+    with tempfile.TemporaryDirectory() as folder:
+        return answer_notes(notes,cwd=Path(folder),**options)
+
+
+def inbox_once(pin,sid,owned):
+    from inbox import technical_poll,return_status
     with _store_lock(ROOT/'maintenance-run'):
         managed=Sealed(ROOT/'maintenance.dpapi').load()
         require(not managed or 'inbox' not in managed,'already_managed')
@@ -121,12 +126,24 @@ def inbox_once(pin,sid,owned):
         return True
 
 
-def run(create,ops,*,automatic=False,inbox=False):
+def run(create,ops,*,automatic=False,inbox=False,listen=False):
+    discussion=any('discussion' in cmd for cmd in ops)
+    if discussion:
+        require(not create and not automatic and not inbox and not listen
+                and all('discussion' in cmd for cmd in ops),'invalid_discussion')
     logging.disable(logging.CRITICAL)
     clean_environment()
     installed()
     secure_folder(ROOT)
     require(ROOT==BASE/'private' and API=='https://api.muse.ai' and HOST=='hatch.metaaivm.com','wrong_install')
+    if listen:
+        require(not create and not ops and not automatic and not inbox,'invalid_listener')
+        from inbox import listen_inbox
+        with _store_lock(ROOT/'discussion-run'):
+            require('inbox' not in (Sealed(ROOT/'maintenance.dpapi').load() or {}),'already_managed')
+            require(Sealed(ROOT/'ruri-inbox.dpapi').load() is not None,'initialize_inbox_first')
+            asyncio.run(listen_inbox(answer))
+        return True
     with _store_lock(ROOT/'ruri-technical-run'):
         off=ROOT/'maintenance.off'
         c,bot,scope,record,personal,current=binding(lambda:not off.exists())
@@ -141,6 +158,8 @@ def run(create,ops,*,automatic=False,inbox=False):
         state=prepare(store,record,pin,{personal,review,record['session']},create)
         sid=state['sid']
         peer=store.load().get('peer')==proof(pin,sid)
+        if discussion:
+            require(peer and state['phase']=='ready','discussion_peer_required')
         if automatic:
             require(not create and automatic_query(ops),'invalid_consultation')
             if not peer:
@@ -150,6 +169,7 @@ def run(create,ops,*,automatic=False,inbox=False):
             try:
                 local=store.load()
                 return (not off.exists() and local['pin']==pin and local['room']['sid']==sid and
+                        (not (discussion or inbox) or local.get('peer')==proof(pin,sid)) and
                         local['room']['owner']==state['owner'] and sid!=journal.load().get('review_channel',{}).get('session')
                         and current())
             except Exception:
@@ -191,14 +211,17 @@ def run(create,ops,*,automatic=False,inbox=False):
 
 
 def main(argv):
-    if argv not in (['--create'],['--live'],['--consult'],['--inbox-once']):
-        print_json(dict(status='offline',options=['--create','--live','--consult','--inbox-once']))
+    if argv not in (['--create'],['--live'],['--consult'],['--inbox-once'],['--listen']):
+        print_json(dict(status='offline',options=['--create','--live','--consult','--inbox-once','--listen']))
         return 0
     try:
+        if argv==['--listen']:
+            return 0 if run(False,[],listen=True) else 2
         if argv==['--inbox-once']:
             return 0 if run(False,[],inbox=True) else 2
         create=argv==['--create']
-        return 0 if run(create,[] if create else parse(sys.stdin.buffer.read()),automatic=argv==['--consult']) else 2
+        ops=[] if create else parse(sys.stdin.buffer.read(),allow_discussion=argv==['--live'])
+        return 0 if run(create,ops,automatic=argv==['--consult']) else 2
     except (Exception,KeyboardInterrupt) as exc:
         print_json(dict(status='stopped',reason=str(exc) if isinstance(exc,Blocked) else type(exc).__name__))
         return 2
