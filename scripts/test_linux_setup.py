@@ -292,6 +292,29 @@ class LinuxSetup(unittest.TestCase):
         self.stage("healthy", 0)
         self.assertEqual((self.calls("new-session"), self.calls("login")), (2, 1))
 
+    def test_prior_launcher_upgrade_only_when_stopped(self):
+        self.ready()
+        old = b"known release"
+        self.mock(ls, "PREVIOUS_CTL", hashlib.sha256(old).hexdigest())
+        self.s.ctl.write_bytes(old)
+        backup = self.state / ".bridge_ctl.before-recovery"
+        self.s.interactive = False
+        self.stage("healthy", 0)
+        self.assertEqual(self.s.ctl.read_bytes(), old)
+        self.assertFalse(backup.exists())
+        self.pulse(timestamp=time.time()-120)
+        self.busy.return_value = self.tmux.return_value = False
+        self.proc.clear()
+        self.s.apply = False
+        self.stage("start")
+        self.assertFalse(backup.exists())
+        self.s.apply = True
+        self.stage("healthy", 0)
+        self.assertEqual(backup.read_bytes(), old)
+        self.assertEqual(self.s.ctl.read_bytes(), b"bridge_ctl.py\n")
+        self.assertEqual((self.state / "reply_recovery.py").read_bytes(), b"reply_recovery.py\n")
+        self.assertEqual((self.calls("new-session"), self.calls("login")), (2, 1))
+
     def test_prior_session_without_owner_is_not_replaced(self):
         self.paired()
         self.bind()
@@ -536,7 +559,9 @@ class FirstChat(unittest.TestCase):
         asyncio.run(fc.initialize(self.state, self, select, lambda r: r["response"], guard or self.guard))
 
     def test_helper_matches_pinned_hash(self):
-        ls.helper(ROOT / "first_chat.py", "first_chat.py")
+        for name in ls.HELPERS:
+            ls.helper(ROOT / name, name)
+        self.assertIn(ls.HELPERS["reply_recovery.py"], (ROOT / "bridge_ctl.py").read_text())
 
     def test_helper_refuses_nonterminal_or_wrong_entry(self):
         with patch.object(sys, "platform", "linux"), patch.object(sys, "argv", ["helper", "--new"]), \

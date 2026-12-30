@@ -1,14 +1,16 @@
 """Linux only. Use probe, login, then run with the pinned bridge package."""
 import asyncio
 import fcntl
+import hashlib
 import logging
 import os
+import runpy
 import sys
 import uuid
 from pathlib import Path
 from wechat_muse_bridge.config import Settings
 from wechat_muse_bridge.ilink_client import IlinkApi, load_ilink_session, login_with_qr
-from wechat_muse_bridge.runtime import make_muse_client, run_service
+from wechat_muse_bridge.runtime import make_muse_client
 
 os.umask(0o077)
 base = Path.home() / 'wechat-state'
@@ -74,6 +76,11 @@ def run():
     conf = Settings.from_env(dict(env, WECHAT_OWNER_IDS=owner))
     if conf.wechat_owner_ids != frozenset([owner]):
         raise SystemExit('Invalid allowlist')
+    module = base / 'reply_recovery.py'
+    if (module.is_symlink() or hashlib.sha256(module.read_bytes()).hexdigest()
+            != '0f39e73b6a87012d840d82a06eeb519b067119f6f5033d4e4c746e600086b0d7'):
+        raise SystemExit('Reply recovery version mismatch')
+    run_service = runpy.run_path(str(module))['run_service']
     return asyncio.run(run_service(conf))
 
 if sys.argv[1:] == ['probe']:

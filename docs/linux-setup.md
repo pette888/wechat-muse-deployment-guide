@@ -1,6 +1,6 @@
 # Linux 收发桥准备与续跑
 
-配合[手动指南](manual.md)使用。服务器使用同一个专用 Linux 用户，主目录需要持久保存，支持文件锁和硬链接。按 Ubuntu 24.04、Python 3.12 环境设计。开始前先核对 SSH 主机指纹。请将同一版本的 `linux_setup.py`、`first_chat.py`、`bridge_ctl.py` 和 `status.py` 放在同一目录。下文命令从指南根目录执行。
+配合[手动指南](manual.md)使用。服务器使用同一个专用 Linux 用户，主目录需要持久保存，支持文件锁和硬链接。按 Ubuntu 24.04、Python 3.12 环境设计。开始前先核对 SSH 主机指纹。请将同一版本的 `linux_setup.py`、`first_chat.py`、`bridge_ctl.py`、`reply_recovery.py` 和 `status.py` 放在同一目录。下文命令从指南根目录执行。
 
 ## 可以交给 AI 的步骤
 
@@ -58,10 +58,33 @@ python3 -I -B -X utf8 scripts/linux_setup.py --apply --interactive
 - `helper_conflict`、`different_revision`、`modified_checkout`、`source_mismatch` 或 `unsafe_permissions` 表示脚本、版本或权限不符合预期。核实本地修改和目录所有者，保留旧文件。回滚按手动指南 6.4 操作。
 - `healthy` 仅证实本机采样时服务在线，仍需结合队列和实际收件验证。首次微信交互、主动提醒、定时任务及整机恢复分别验收。脚本不会发送微信测试消息、设置定时任务或安装开机自启。
 
+<a name="resume"></a>
+
+## 收发桥升级与核对
+
+已有用户更新喜鹊侧栏后，服务器仍运行原来的代码。先核实收件账号、正在运行的进程和队列。需要升级时，在没有待发、发送中或回执不明的消息时，通过原管理入口正常停桥，等待旧心跳超过 90 秒。使用同一 Linux 用户按本页的只读预检和 `--apply` 步骤继续。运行中的实例不会被安装器重启。只对匹配已知摘要的上一版启动器备份后更新，保留 `.bridge_ctl.before-recovery`。定制启动器按原部署方式升级，不要启动第二个轮询。
+
+首次启用时记录当前历史位置，跳过旧消息。以后每次成功订阅，桥通过同一连接从上次处理的位置分页读取已绑定的收件旁聊。只补已完成、对本人可见的文字，按消息编号复用原发送记录。稍后才生成完整正文的回复会再核对。文件和媒体不在补发范围。此过程不重新分析微信，不触发定时任务。
+
+在服务器私有终端检查额外的心跳字段即可，无需发测试消息。
+
+```bash
+python3 -I -B - <<'PY'
+import json
+from pathlib import Path
+h = json.loads((Path.home() / "wechat-state/heartbeat.json").read_bytes())
+print({k: h.get(k) for k in ("reply_history", "reply_checks", "reply_recovered", "reply_waiting")})
+PY
+```
+
+`ready` 表示本次历史查询完成。`reply_checks` 和 `reply_recovered` 是进程启动以来完成的检查次数和补发成功数。`pending` 表示仍有回复没生成完，`retry` 表示校验或查询暂未完成。处理位置、绑定摘要和待核编号摘要保存在 `wechat/reply-position.json`，不保存消息正文。请与 `wechat/outbound_seen.json` 一并保留。回滚时在停桥后只恢复启动脚本，保留最新的这两份记录。
+
 ## 离线自测
 
 ```bash
 python3 -I -B -X utf8 scripts/test_linux_setup.py
+python3 -I -B -X utf8 scripts/test_reply_recovery.py
+"$HOME/wechat-bridge/.venv/bin/python" -I -B -X utf8 scripts/check_reply_delivery.py
 ```
 
 测试只使用临时模拟目录，替代所有外部进程、网络、终端输入与登录。Windows 上另模拟 Linux 的硬链接语义。未在该测试中连接真实服务器、绑定微信或验证用户收件。

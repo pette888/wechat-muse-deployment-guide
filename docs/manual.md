@@ -14,6 +14,7 @@
 | --- | --- | --- |
 | [transfer.py](../scripts/transfer.py) | Windows | 使用 Windows OpenSSH 传输三份配对文件并核对完整性，拒绝覆盖旧状态 |
 | [bridge_ctl.py](../scripts/bridge_ctl.py) | Linux | 验证订阅、扫码、限定唯一账号、加锁启动 |
+| [reply_recovery.py](../scripts/reply_recovery.py) | Linux | 重连后按专用会话的处理进度检查漏掉的文字回复，复用原收发队列 |
 | [status.py](../scripts/status.py) | Linux | 核验心跳及收发计数，不输出正文或会话标识 |
 
 推荐先用空的专用 Muse 会话，确认双向收发后再接定时任务。本文的辅助脚本从成功部署步骤整理而来，公开版经过语法检查和离线模拟，未用真实微信重复扫码。
@@ -203,7 +204,7 @@ ssh.exe -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -i $key -p $port $ser
     *) echo "请检查仓库地址"; exit 1 ;;
   esac
   git clone --depth 1 --branch main "$guide" wechat-guide
-  for name in bridge_ctl.py status.py; do
+  for name in bridge_ctl.py reply_recovery.py status.py; do
     test ! -e "wechat-state/$name"
     install -m 600 "wechat-guide/scripts/$name" "wechat-state/$name"
   done

@@ -78,7 +78,7 @@ const required = [
   ..."paired.py channel.py inbox.py room_binding.py ruri.py".split(" ").map(name => "local-bridge/ruri-link/" + name),
   ...`deploy_windows.py alpha_setup.py ble_setup.py ble-requirements.txt owner_setup.py
     windows_setup.py ssh_setup.py transfer.py remote_loader.py linux_setup.py bridge_ctl.py
-    status.py first_chat.py`.split(/\s+/).map(name => "scripts/" + name),
+    status.py first_chat.py reply_recovery.py`.split(/\s+/).map(name => "scripts/" + name),
   ...`alpha_client.py alpha_mcp.py bridge.py digest.py echo_filter.py extensions.py history_sync.py
     live.py media_bridge.py pages.py routing.py release_events.py release_policy.py release_runtime.py
     release_source.py release_review.py v6_direct.py v6_link.py v6_vault.py v6_pair.py v6_pair_hashes.json

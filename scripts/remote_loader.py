@@ -9,7 +9,7 @@ import sys
 import tempfile
 import uuid
 
-NAMES = ("linux_setup.py", "bridge_ctl.py", "status.py", "first_chat.py")
+NAMES = ("linux_setup.py", "bridge_ctl.py", "status.py", "first_chat.py", "reply_recovery.py")
 # The client uses this fixed list. No unrestricted paths or commands are accepted.
 
 

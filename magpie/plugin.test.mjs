@@ -138,7 +138,7 @@ test("deployment needs the installer modules, Windows app and both task template
   const app = readFileSync(join(import.meta.dir,"../scripts/windows_setup.py"),"utf8")
     .match(/APP_FILES = """([^"]+)"""/)[1].trim().split(/\s+/)
   for (const name of app) expect(files.has(join(import.meta.dir,"../local-bridge",name))).toBe(true)
-  for (const name of ["deploy_windows.py","remote_loader.py","muse-alerts.txt","muse-daily.txt","paired.py","channel.py","room_binding.py","inbox.py"]) {
+  for (const name of ["deploy_windows.py","remote_loader.py","reply_recovery.py","muse-alerts.txt","muse-daily.txt","paired.py","channel.py","room_binding.py","inbox.py"]) {
     expect(hasKit(path => path.endsWith(name) ? {...file,size:0} : file)).toBe(false)
   }
   expect(hasKit(() => { throw Error("unreadable") })).toBe(false)

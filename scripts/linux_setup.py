@@ -21,9 +21,11 @@ import warnings
 REV = "03ea050124a2d686b6da4ce6134effa7f46b9518"
 ORIGIN = "https://github.com/cdle/wechat-muse-bridge.git"
 SCRIPTS = Path(__file__).resolve().parent
+PREVIOUS_CTL = "f7f134193c8e54f2bd75e6f8d263e96a9dfd5205c47c1036c46f001643de8f64"
 HELPERS = {
     "first_chat.py": "5a4b8bf3f9ae9d8f86aad7d404e886f90f59665e6951da79a7335a5b5c885632",
-    "bridge_ctl.py": "f7f134193c8e54f2bd75e6f8d263e96a9dfd5205c47c1036c46f001643de8f64",
+    "bridge_ctl.py": "c068b2cc256b9feca6aa5c26b0444a7cf8db5eba5da185635ab28bec4828442b",
+    "reply_recovery.py": "0f39e73b6a87012d840d82a06eeb519b067119f6f5033d4e4c746e600086b0d7",
     "status.py": "b0f1832b9366007816c755ec30298b64e154766af7335b757f8360b76a57bfa1",
 }
 ENV = {"MUSE_BACKEND": "gadget", "DEVICE_TOOLS": "off", "MCP_ENABLED": "off",
@@ -236,6 +238,28 @@ class Setup:
         check(value == str(uuid.UUID(value)) and uuid.UUID(value).version == 4, "first_chat_review")
         return value
 
+    def previous_launcher(self):
+        return present(self.ctl) and hashlib.sha256(read(self.ctl)).hexdigest() == PREVIOUS_CTL
+
+    def prepare_recovery(self, helpers):
+        # Add the module only after the first-chat check of the empty state directory.
+        module = self.state / "reply_recovery.py"
+        if not present(module):
+            create(module, helpers[module.name])
+        helper(module, module.name)
+        if self.previous_launcher():
+            old = self.state / ".bridge_ctl.before-recovery"
+            if not present(old):
+                create(old, read(self.ctl))
+            check(hashlib.sha256(read(old)).hexdigest() == PREVIOUS_CTL, "helper_conflict")
+            with tempfile.NamedTemporaryFile(dir=self.state, prefix=".upgrade-", delete=False) as temp:
+                temp.write(helpers[self.ctl.name])
+                temp.flush()
+                os.fsync(temp.fileno())
+            check(not self.running("bound") and self.previous_launcher(), "existing_or_starting")
+            os.replace(temp.name, self.ctl)
+        helper(self.ctl, self.ctl.name)
+
     def inspect_state(self):
         s = self.state
         if not present(s):
@@ -262,6 +286,8 @@ class Setup:
             if path.is_symlink():
                 raise Blocked("unsafe_path")
         for name in HELPERS:
+            if name == self.ctl.name and self.previous_launcher():
+                continue
             if present(s / name):
                 helper(safe(s / name), name)
         sid = validate_config(read(self.config)) if present(self.config) else None
@@ -403,7 +429,7 @@ class Setup:
         if not self.apply:
             return result("start" if binding == "bound" else "bind", "apply_required")
         for name, data in helpers.items():
-            if not present(self.state / name):
+            if name != "reply_recovery.py" and not present(self.state / name):
                 create(self.state / name, data)
         if binding == "unbound" and not self.interactive:
             return result("bind", "private_terminal")
@@ -447,6 +473,7 @@ class Setup:
             create(self.consent, self.approval())
         check(read(self.consent) == self.approval(), "changed_binding")
         check(not self.running("bound"), "existing_or_starting")
+        self.prepare_recovery(helpers)
         return self.start()
 
     def approval(self):
