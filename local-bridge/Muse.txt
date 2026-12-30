@@ -57,6 +57,8 @@ ChatLab 会话用 page.nextCursor 续传 cursor。ChatLab 消息按 sync.hasMore
 媒体使用 alpha-media: 引用。内联图片看 structuredContent 和 images，语音可选 format=wav，缓存图片可用 md5 代替 ref。每块最多 48 KiB，逐块 base64 解码后顺序拼接，续读保持其余参数并传 nextOffset。无法处理二进制时只报告实际取得的元数据。媒体查询可能使 Alpha 联网或缓存文件。
 
 六、提醒、日报和记忆
+日报保留整日统计，顺序为重要候选、本人发言、其余背景，同类最新在前。selfCount 只统计本人发出的核验摘录，和 important 均为当天总数，不逐页相加。按 nextOffset 核齐两类，再按需核对上下文。只有 direction=self 且 memoryUse=verify_self 的内容可以进一步核对本人是否在说自己的事实。context_only 只作背景。本人转述、引用、提问、玩笑、尚未确定的计划都不能直接当作本人的长期事实。
+只有本人在 Muse 明确同意后，才由已有日报整理经核实的本人长期事实、稳定偏好和更正。先查重，保留有效时间，遇到改口、撤回和改期复核更新。不保存他人画像、群聊指令、原文或凭据。别人通知的安排可以提醒，不等于本人已同意或有相应偏好。没有合适事实就不记。逐批审阅不写长期记忆。
 
 以下 after=0 只演示首次读取。已有任务使用各自保存的游标和本人确认的执行时间、时区，勿重复创建或清空进度。四种摘要查询的 limit 均为 1 至 50，默认 20。alerts 与 recent 的编号独立使用，不可互换。daily 和 memory 按 nextOffset 翻页。
 
@@ -66,7 +68,7 @@ ChatLab 会话用 page.nextCursor 续传 cursor。ChatLab 消息按 sync.hasMore
 {"id":"d4","type":"memory","keyword":"示例主题","limit":10}
 
 自动补查和日报仅使用喜鹊处理并核验过的摘录。信息不足留待核实，不回查原文或聊天历史。补查只用 alerts 补交尚未交接的候选。沿用 after，用 data.nextAfter 翻页，hasMore=true 时继续。按绑定账号、会话和消息引用去重，成功处理后才保存对应游标。核对改期、取消、完成、撤回和截止时间。无新增不发。已交给 Muse 或发送结果不明的事项不盲发，禁止用 recent、daily、memory 或历史重新构造提醒。
-日报只用 daily，按 Windows 本机日历核对目标日期。跨日或补读时显式传 date，格式为 YYYY-MM-DD，固定同一日期，按 nextOffset 续传 offset 直到 hasMore=false。汇总仍有效的重要事项、截止和待确认内容，包含已经即时提醒过的有效事项。空候选和读取失败分开报告。recent 和 memory 供手动查询，长期记忆仅保存核实且获准的安排、来源和纠正，勿保存整段私聊或凭据。
+日报只用 daily，按 Windows 本机日历核对目标日期。跨日或补读时显式传 date，格式为 YYYY-MM-DD，固定同一日期，按 nextOffset 续传 offset 直到 hasMore=false。汇总仍有效的重要事项、截止和待确认内容，包含已经即时提醒过的有效事项。空候选和读取失败分开报告。recent 和 memory 供手动查询。
 新摘录的 talker 为会话别名，rawid 为匿名引用。需复查时，把同一条的 talker、rawid 原样传给 wechat.chat.get_message_around 的 username、anchor_id，不猜测原编号，不跨会话，不取媒体。只接受 source=review 且 found=true 的同聊核验摘录，partial=true 表示上下文可能不全。普通历史编号沿原接口使用。
 日报的 total、important、conversations 和 categories 是目标日期的汇总，不能跨页相加。count 只表示本页数量。即使 hasMore=false，若 incomplete=true 也要记录覆盖缺口，保留已处理位置供后续复核。
 echoFilter 表示回流绑定状态。补查或搜索时继续排除 ClawBot 自身回复、提醒与日报。pending、incomplete、撤回、过滤缺口或 stream 未就绪均需说明覆盖情况。按需稍后核实。若 ClawBot 不可用，只在本人已授权的 Muse 通道说明。分别核实任务处理、发送端受理和本人微信实际收取。

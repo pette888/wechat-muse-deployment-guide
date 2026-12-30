@@ -103,6 +103,8 @@ def write_templates(lay):
         # Existing v1.1 drafts differ only in the first-install interval.
         if name == "muse-alerts.txt" and saved == body.replace("每 90 分钟".encode(), "每 10 分钟".encode(), 1):
             continue
+        if name == "muse-daily.txt" and saved == body.partition("\n6. 本人记忆".encode())[0] + b"\n":
+            continue  # Keep the previous draft. Adding the optional step requires the owner's consent.
         require(saved == body, "templates", "已有个人任务草稿不同，保留原文，请人工核对。", 3)
 
 

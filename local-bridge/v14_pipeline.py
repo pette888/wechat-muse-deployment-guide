@@ -116,6 +116,11 @@ class Pipeline:
         return bool(hit and hit[0]==row.get("seq") and
                     ("seq" not in row or row.get("reviewed") or hit[3]))
 
+    def mentioned(self,ref):
+        # A mention only expedites review. It never authorizes a reminder.
+        hit = self.cache.get(ref)
+        return bool(hit and hit[4])
+
     def discard(self,ref):
         self.cache.pop(ref,None)
         self.requests.pop(ref,None)
@@ -437,7 +442,9 @@ class Pipeline:
                     self.d.save()
                 self.processed += 1
                 return
-            self.cache[ref] = (row.get("seq"),signature,filtered,seal)
+            mentioned = direction!="self" and room.endswith("@chatroom") and bool(
+                re.search(r"(?<![A-Za-z0-9_.+-])[@＠](?=[^\s@＠])",text))
+            self.cache[ref] = (row.get("seq"),signature,filtered,seal,mentioned)
             self.cache.move_to_end(ref)
             if len(self.cache)>self.CACHE:
                 pinned = {r for _,r in self.d.lease["entries"]} if self.d.lease else set()

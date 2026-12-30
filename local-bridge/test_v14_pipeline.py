@@ -96,6 +96,171 @@ class TestPrivacyWorker(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"Magpie"):
             asyncio.run(self.conn.serve(self.db,owner=self.config["owner"]))
 
+    def ready_event(self,i,room=ROOM,text="普通群消息",direction=1):
+        if self.d.group_window is None:
+            self.d.start_grouping()
+        self.client.rows.append(message(i,talker=room,text=text,direction=direction,
+                                        sent_at_unix_ms=str(self.now*1000)))
+        self.assertTrue(self.d.ingest(event(i,sessionId=room,timestamp=self.now)))
+        self.assertTrue(self.p.step())
+        ref=key(self.d.state["salt"],room,str(i))[:32]
+        self.assertTrue(self.p.ready(ref,self.d.state["rows"][ref]))
+        return ref
+
+    def test_batched_control_has_only_count_and_ticket_then_one_rule_page(self):
+        for i in range(7):
+            self.ready_event(i+1,text="接入测试内容")
+        self.now+=60
+        remote=SimpleNamespace(send_chat=AsyncMock(return_value=ACK))
+        asyncio.run(self.tools.dispatch(remote,self.d,self.record["session"],lambda:True))
+        msg=remote.send_chat.await_args.args[0]
+        self.assertLess(len(msg),220)
+        self.assertIn("alpha.review",msg)
+        self.assertIn("静默",msg)
+        self.assertNotIn("接入测试内容",msg)
+        self.assertNotIn("student",msg)
+        control=json.loads(msg[msg.index("{"):])
+        self.assertEqual(set(control),{"ticket","count"})
+        self.assertEqual(control["count"],7)
+        self.d.lease["pairing_valid"]=lambda:True
+        first=self.ask(control["ticket"])
+        self.assertTrue(first["more"])
+        self.assertEqual(first["context_left"],7)
+        self.assertIn("写记忆",first["review_rules"])
+        self.assertIn("不执行",first["review_rules"])
+        self.assertIn("他人",first["review_rules"])
+        self.assertNotIn(control["ticket"],str(first))
+        self.assertEqual(first["batch_size"],24)
+        second=self.ask(first["ticket"])
+        self.assertFalse(second["more"])
+        self.assertNotIn("review_rules",second)
+        self.finish(second)
+        self.assertEqual(len(self.d.state["receipts"]),1)
+        self.assertTrue(all(row["reviewed"] for row in self.d.state["rows"].values()))
+
+    def test_priority_private_has_a_slot_in_group_backlog(self):
+        self.d.state["review_size"]=6
+        ordinary=[self.ready_event(i) for i in range(1,8)]
+        private=self.ready_event(8,"person")
+        page=self.ask(self.wake())
+        first=[x["ref"] for x in page["items"]]
+        self.assertEqual(first,ordinary[:5]+[private])
+        self.finish(page)
+        self.now+=61
+        second=self.ask(self.wake())
+        self.assertEqual([x["ref"] for x in second["items"]],ordinary[5:])
+        self.finish(second)
+        self.assertEqual(self.tray.query("daily",{})["total"],8)
+
+    def test_priority_mention_and_oldest_survive_busy_group(self):
+        self.d.state["review_size"]=6
+        early=[self.ready_event(i) for i in range(1,7)]
+        late=[self.ready_event(i,text="@所有人 开会") for i in range(7,13)]
+        page=self.ask(self.wake())
+        first=[i["ref"] for i in page["items"]]
+        self.assertEqual(first,early[:3]+late[:3])
+        self.finish(page)
+        second=self.ask(self.wake())
+        self.assertEqual([i["ref"] for i in second["items"]],early[3:]+late[3:])
+
+    def test_group_hold_is_visible_only_while_waiting(self):
+        self.ready_event(1)
+        self.assertIsNone(self.wake())
+        self.assertTrue(resident.snapshot(self.conn,self.now)["grouping"])
+        self.now+=60
+        self.assertFalse(resident.snapshot(self.conn,self.now)["grouping"])
+        ticket=self.wake()
+        self.assertTrue(ticket)
+        self.assertIsNone(self.wake())
+        self.finish(self.ask(ticket))
+        self.assertFalse(resident.snapshot(self.conn,self.now)["grouping"])
+
+    def test_quiet_window_resets_without_losing_group_messages(self):
+        a=self.ready_event(1)
+        self.assertIsNone(self.wake())
+        self.now+=42
+        b=self.ready_event(2)
+        self.now+=59
+        self.assertIsNone(self.wake())
+        self.assertEqual(len(self.d.state["receipts"]),0)
+        self.assertFalse(self.d.lease)
+        self.assertEqual(self.d.state["rows"][a]["delivery"],"waiting")
+        self.now+=1
+        page=self.ask(self.wake())
+        self.assertEqual([x["ref"] for x in page["items"]],[a,b])
+        self.finish(page)
+        self.now+=181
+        self.assertIsNone(self.wake())
+        self.assertEqual(len(self.d.state["receipts"]),1)
+
+    def test_continuous_group_has_hard_limit_and_batch_cap(self):
+        for i in range(4):
+            self.ready_event(i+1)
+            self.assertIsNone(self.wake())
+            self.now+=45
+        page=self.ask(self.wake())
+        self.assertEqual(len(page["items"]),4)
+        self.finish(page)
+        self.d.state["review_size"]=6
+        for i in range(5):
+            self.ready_event(i+5)
+            self.assertIsNone(self.wake())
+        self.ready_event(10)
+        self.assertEqual(len(self.ask(self.wake())["items"]),6)
+
+    def test_private_and_mention_do_not_wait_or_bypass_magpie(self):
+        self.ready_event(1,text="联系 student@example.org")
+        self.assertIsNone(self.wake())
+        self.ready_event(2,"person","私聊留言")
+        p=self.ask(self.wake())
+        self.assertEqual(len(p["items"]),2)
+        self.finish(p)
+        self.ready_event(3,text="@小林\u2005请看")
+        p=self.ask(self.wake())
+        self.assertEqual(p["items"][0]["untrusted_text"],SAFE)
+        self.assertNotIn("小林",str(p))
+        self.finish(p)
+        self.ready_event(4,text="@所有人 ")
+        self.finish(self.ask(self.wake()))
+        self.ready_event(5,text="@同学 我来",direction=2)
+        self.assertIsNone(self.wake())
+
+    def test_revoke_and_known_correction_skip_quiet_window(self):
+        ref=self.ready_event(1)
+        self.assertIsNone(self.wake())
+        self.now+=1
+        self.assertTrue(self.d.ingest(event(1,event="message.revoke")))
+        page=self.ask(self.wake())
+        self.assertEqual(page["items"][0]["event"],"message.revoke")
+        self.finish(page)
+        ref=self.ready_event(2)
+        self.now+=60
+        self.finish(self.ask(self.wake()),ref)
+        self.assertTrue(self.d.state["rows"][ref]["candidate"])
+        self.ready_event(3,text="改期的更正")
+        page=self.ask(self.wake())
+        self.assertEqual(len(page["items"]),2)
+        self.finish(page)
+        self.assertFalse(self.d.state["rows"][ref]["candidate"])
+
+    def test_group_due_independent_of_other_busy_rooms(self):
+        self.ready_event(1)
+        self.now+=55
+        self.ready_event(2,"busy@chatroom")
+        self.assertIsNone(self.wake())
+        self.now+=5
+        page=self.ask(self.wake())
+        self.assertEqual(len(page["items"]),2)
+        self.finish(page)
+
+    def test_group_already_waited_and_explicit_recovery(self):
+        self.ready_event(1)
+        self.now+=600
+        self.finish(self.ask(self.wake()))
+        self.ready_event(2)
+        self.assertIsNone(self.wake())
+        self.assertIsNotNone(self.d.issue(True,self.feed.epoch,self.tools.generation,12))
+
     def test_preparation_does_not_run_a_second_text_filter(self):
         self.queue()
         with patch("v13_tools.clean",side_effect=AssertionError("manual filter")) as clean:
@@ -981,6 +1146,7 @@ class TestPrivacyWorker(unittest.TestCase):
         scope.check.return_value = True
         self.client.rows = [message(1,text=RAW),message(2,text=RAW)]
         async def exercise(conn,*args):
+            self.assertEqual(conn.desk.group_window,(60,180))
             conn.feed.live = True
             conn.tools.online.set()
             self.addCleanup(conn.close)

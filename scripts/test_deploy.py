@@ -288,6 +288,25 @@ class Controller(unittest.TestCase):
             owner.write_templates(self.layout)
         self.assertEqual(path.read_bytes(), custom)
 
+    def test_daily_owner_memory_is_optional_and_never_rewrites_a_draft(self):
+        owner.write_templates(self.layout)
+        path = self.root / owner.FOLDER / "tasks" / "muse-daily.txt"
+        new = path.read_bytes()
+        self.assertIn("明确授权".encode(),new)
+        self.assertIn(b"direction=self",new)
+        self.assertIn(b"memoryUse=verify_self",new)
+        old,marker,_ = new.partition("\n6. 本人记忆".encode())
+        self.assertTrue(marker)
+        old += b"\n"
+        path.write_bytes(old)
+        owner.write_templates(self.layout)
+        self.assertEqual(path.read_bytes(),old)
+        edited = old + b"owner decision"
+        path.write_bytes(edited)
+        with self.assertRaises(Stop):
+            owner.write_templates(self.layout)
+        self.assertEqual(path.read_bytes(),edited)
+
     def test_cancel_does_not_store_target(self):
         self.ui.confirm.side_effect = Stop("profile", "cancel")
         with self.assertRaises(Stop):

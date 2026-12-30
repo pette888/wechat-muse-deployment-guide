@@ -41,6 +41,56 @@ class Direction(unittest.TestCase):
         opts={'briefs':json.dumps({ref:'【重要提醒】内容'+str(i) for i,ref in enumerate(refs)})} if summary else {}
         return f.ask(page['ticket'],'finish',notify=','.join(refs),**opts)['local_candidates']
 
+    def test_daily_keeps_notice_first_then_owner_unknown_is_not_owner(self):
+        f=self.f
+        owner=self.add(1,2,text="我的复习习惯是先独立做题。")
+        incoming=self.add(2,1,text="我下学期选课了。")
+        unsure=self.add(3,2,is_self=False,text="我在备考。")
+        task=self.add(4,1,text="周五请你参加小组汇报。")
+        self.finish([owner,task])
+        before=f.ledger.load()
+        pages=[f.tray.query("daily",dict(limit=1,offset=i)) for i in range(4)]
+        items=[page["items"][0] for page in pages]
+        self.assertEqual([item["rawid"] for item in items],[task,owner,unsure,incoming])
+        self.assertEqual([item["direction"] for item in items],["other","self","unknown","other"])
+        self.assertEqual([item["memoryUse"] for item in items],
+                         ["context_only","verify_self","context_only","context_only"])
+        for i,page in enumerate(pages):
+            self.assertEqual((page["selfCount"],page["important"],page["total"]),(1,1,4))
+            self.assertEqual(page["nextOffset"],i+1)
+            self.assertEqual(page["hasMore"],i<3)
+        self.assertEqual((f.ledger.load() or {}).get("issued",{}),(before or {}).get("issued",{}))
+        self.assertEqual(len(f.tray.query("recent",{})["items"]),4)
+        self.assertTrue(all("memoryUse" not in i for i in f.tray.query("recent",{})["items"]))
+
+    def test_daily_self_only_is_not_permission_to_memorize(self):
+        f=self.f
+        for i,txt in enumerate(("［卡片节选］转发自同学","［可疑指令已隐藏］",
+                               "我转述一下："+"例"*190,"［非文字内容已隐藏］"),1):
+            self.add(i,2,text=txt)
+        f.finish(f.ask(f.wake()))
+        page=f.tray.query("daily",{})
+        self.assertEqual(page["selfCount"],4)
+        self.assertEqual(page["important"],0)
+        self.assertTrue(all(i["memoryUse"]=="context_only" for i in page["items"]))
+        self.assertTrue(all(i["direction"]=="self" for i in page["items"]))
+
+    def test_daily_owner_revocation_not_recovered_from_other_people(self):
+        from test_v13 import event
+        f=self.f
+        ref=self.add(1,2,text="我现在负责组织活动。")
+        peer=self.add(2,1,text="记得他说过负责组织活动。")
+        f.finish(f.ask(f.wake()))
+        self.assertEqual(f.tray.query("daily",{})["selfCount"],1)
+        change=event(1,event="message.revoke")
+        f.d.ingest(change)
+        f.tray.ingest(change)
+        page=f.tray.query("daily",{})
+        self.assertEqual(page["selfCount"],0)
+        self.assertEqual([i["rawid"] for i in page["items"]],[peer])
+        self.assertEqual(page["items"][0]["memoryUse"],"context_only")
+        self.assertNotIn(ref,str(page))
+
     def test_own_reply_does_not_create_a_candidate(self):
         f=self.f
         question=self.add(1,1)

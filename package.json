@@ -1,6 +1,6 @@
 {
   "name": "magpie-wechat-muse",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "微信桥 · 在喜鹊里查看 Muse 审阅、脱敏、补查和多轮讨论回执，随包提供完整部署工具。",
   "author": "pette888",
   "license": "SEE LICENSE IN LICENSE",
@@ -45,9 +45,9 @@
   "magpie": {
     "name": "Muse 微信桥",
     "summary": {
-      "zh": "查看微信桥、喜鹊脱敏和提醒状态。支持 Muse 与 Codex 多轮讨论，分开显示续问和转达回执。",
-      "zh-TW": "查看微信橋、喜鵲脫敏和提醒狀態。支援 Muse 與 Codex 多輪討論，分開顯示追問與轉達回執。",
-      "en": "Check WeChat, Magpie redaction and reminder status. Track follow-up rounds and receipts for Muse and Codex discussions."
+      "zh": "微信桥合并普通群消息，日报优先核对本人发言。查看喜鹊脱敏、提醒和 Muse 与 Codex 的讨论回执。",
+      "zh-TW": "微信橋合併一般群組訊息，日報優先核對本人發言。查看喜鵲脫敏、提醒和 Muse 與 Codex 的討論回執。",
+      "en": "Batch group messages, prioritize your own statements in daily review and track redaction, reminders and Muse and Codex receipts."
     },
     "icon": "https://raw.githubusercontent.com/pette888/wechat-muse-deployment-guide/main/magpie/boot/icon.svg",
     "page": {

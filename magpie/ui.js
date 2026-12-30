@@ -100,11 +100,13 @@ function render(s) {
   const [title, hint] = messages[s.state] || messages.unavailable
   const counters = [s.waiting, s.retry, s.gaps, s.uncertain, s.wake]
   const historyOnly = s.state === "online" && s.incomplete && counters.every(n => n === 0)
-  const warning = counters.some(n => n > 0) ? "有待处理或待核实的消息，请查看下方计数。" :
+  const grouping = s.grouping && counters.slice(1).every(n => n === 0)
+  const warning = !grouping && counters.some(n => n > 0) ? "有待处理或待核实的消息，请查看下方计数。" :
     counters.some(n => n == null) || s.incomplete == null ? "部分计数或历史覆盖情况尚未核实。" :
     historyOnly ? "历史消息覆盖不完整，当前没有待处理的消息。" : ""
   put("title", title)
-  put("hint", s.state === "check" ? checks[s.issue] || hint : (s.state === "online" && warning) || hint)
+  const batching = "正在合并群消息。安静 1 分钟、累计 3 分钟或批次已满时提交，私聊和点名优先。"
+  put("hint", s.state === "check" ? checks[s.issue] || hint : grouping ? batching : (s.state === "online" && warning) || hint)
   put("stamp", details ? "状态更新 " + when(s.at) : "本机状态")
   el("light").className = "lamp " + (s.state === "online" && !warning ? "good" : "warn")
   el("details").hidden = !details

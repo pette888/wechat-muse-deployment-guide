@@ -43,7 +43,7 @@ try {
         daily=Get-ReadTime $tray.digestReads.daily
         review=@{}
     }
-    foreach ($field in 'time','alpha','muse','scheduled_ready','analysis_only','immediate','route_unavailable','magpie_online','waiting','privacy_retry','gaps','send_unknown','wake_pending','privacy_processed','privacy_errors','incomplete') {
+    foreach ($field in 'time','alpha','muse','scheduled_ready','analysis_only','immediate','route_unavailable','magpie_online','waiting','grouping','privacy_retry','gaps','send_unknown','wake_pending','privacy_processed','privacy_errors','incomplete') {
         $val = $health.$field
         if ($val -is [bool] -or $val -is [int] -or $val -is [long]) {$snapshot.review[$field] = $val}
     }

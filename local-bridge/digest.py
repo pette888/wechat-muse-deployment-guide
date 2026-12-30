@@ -238,8 +238,14 @@ class Digest:
             self._expire(db, int(time.time()))
             extra.update(self.prepare(db,op))
             if op == "daily":
-                total, rooms = db.execute(
-                    f"SELECT count(*),count(DISTINCT talker) FROM notes WHERE {where}", args).fetchone()
+                verified = getattr(self,"verified_only",False)
+                own = "coalesce(sum(owner_row),0)" if verified else "0"
+                total, rooms, mine = db.execute(
+                    f"SELECT count(*),count(DISTINCT talker),{own} FROM notes WHERE {where}", args).fetchone()
+                if verified:
+                    # Keep the actionable prefix intact even on a page full of group traffic.
+                    order = "(category<>'') DESC, owner_row DESC, timestamp DESC, id DESC"
+                    extra["selfCount"] = mine
                 cats = dict(db.execute(f"""SELECT category,count(*) FROM notes
                     WHERE {where} AND category<>'' GROUP BY category ORDER BY count(*) DESC""", args))
                 important = sum(cats.values())

@@ -85,6 +85,29 @@ test("continued rounds, closed internal threads and delivery uncertainty stay se
   render(summarize(h,t))
   expect(nodes.care.textContent).toContain("检查失败")
 })
+test("an intentional group wait never masks errors or implies a failed handoff", () => {
+  const h=snapshot()
+  const {nodes,render}=panel()
+  Object.assign(h.review,{waiting:4,grouping:true})
+  const msg=() => { render(summarize(h,t)); return nodes.hint.textContent }
+  expect(msg()).toContain("合并")
+  expect(nodes.waiting.textContent).toBe(4)
+  expect(nodes.light.className).toContain("good")
+  h.review.privacy_retry=1
+  expect(msg()).not.toContain("合并")
+  h.review.privacy_retry=0
+  h.review.incomplete=true
+  expect(msg()).toContain("合并")
+  expect(nodes.processed.textContent).toContain("历史消息覆盖不完整")
+  h.review.waiting=0
+  expect(msg()).not.toContain("合并")
+  Object.assign(h.review,{waiting:2,grouping:"true"})
+  expect(msg()).not.toContain("合并")
+  h.review.grouping=true
+  h.review.muse=false
+  expect(msg()).toContain("Muse")
+  expect(summarize(h,t+45).grouping).toBe(false)
+})
 test("the panel explains hidden checks and separates history from pending work", () => {
   const {nodes, render} = panel()
   for (const [key, cause] of [["route_unavailable","投递线路"],["immediate","即时提醒"],

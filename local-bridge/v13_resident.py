@@ -139,6 +139,7 @@ def snapshot(conn, now):
                     review_handoffs=s.get("review_channel",{}).get("generation",0),
                     last_wake_http=getattr(conn.desk,"last_wake_http",0),
                     auto_added=len(s.get("new_rooms",())),
+                    grouping=bool(conn.desk.group_due>now),
                     analyzed=sum(bool(r.get("reviewed")) for r in rows),
                     candidates=sum(bool(r.get("candidate")) for r in rows),
                     waiting=sum(not r.get("reviewed") for r in rows),
@@ -350,6 +351,7 @@ async def worker(root,status):
     conn.desk.pipeline = pipeline
     conn.desk.guidance += (" 上下文 pending 表示部分资料正在本机处理，可以稍后用新票再核对同一 ref。"
                            "缺失或已遮盖的部分请勿推断。")
+    conn.desk.start_grouping()
     conn.privacy_worker = threading.Thread(target=pipeline.run,name="review-privacy",daemon=True)
     status.retry_guard = still_bound
     try:

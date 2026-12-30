@@ -35,6 +35,7 @@ export function summarize(value, now = Math.floor(Date.now() / 1000)) {
     at: safeCount(h.time), tray, alpha: pulse && h.alpha === true, muse: pulse && h.muse === true,
     privacy,
     alerts: reading(value.alerts), daily: reading(value.daily),
+    grouping: state === "online" && h.grouping === true && safeCount(h.waiting) > 0,
     waiting: safeCount(h.waiting), retry: safeCount(h.privacy_retry), gaps: safeCount(h.gaps),
     uncertain: safeCount(h.send_unknown), wake: safeCount(h.wake_pending), processed: safeCount(h.privacy_processed),
     errors: safeCount(h.privacy_errors), incomplete: typeof h.incomplete === "boolean" ? h.incomplete : null
